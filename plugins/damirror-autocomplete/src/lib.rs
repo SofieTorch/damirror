@@ -17,9 +17,7 @@ use damirror_state::{
     EditorState, Extension, Facet, IntoExtension, Precedence, StateField, StateFieldExt, Text,
     Transaction, TransactionSpec, UserEvent, facet_of,
 };
-use damirror_view::{
-    EditorView, KeyBinding, ThemeFacet, TooltipFacet, TooltipSpec, keymap,
-};
+use damirror_view::{EditorView, KeyBinding, ThemeFacet, TooltipFacet, TooltipSpec, keymap};
 use gpui::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
     div, px, rgb, rgba,
@@ -253,7 +251,8 @@ impl StateField for CompletionField {
             return value;
         }
 
-        if let Some(SetCompletionSelection(idx)) = tr.effects_of::<SetCompletionSelection>().next() {
+        if let Some(SetCompletionSelection(idx)) = tr.effects_of::<SetCompletionSelection>().next()
+        {
             if let Some(ac) = &mut value.active
                 && !ac.options.is_empty()
             {
@@ -275,8 +274,8 @@ impl StateField for CompletionField {
         }
 
         let explicit = tr.effects_of::<StartCompletion>().next().is_some();
-        let user_edited = tr.doc_changed()
-            && (tr.is_user_event("input") || tr.is_user_event("delete"));
+        let user_edited =
+            tr.doc_changed() && (tr.is_user_event("input") || tr.is_user_event("delete"));
 
         if explicit || user_edited {
             let sel = tr.new_selection().main();
@@ -667,7 +666,12 @@ mod tests {
             .unwrap()
             .into_state();
         assert_eq!(
-            state.field::<CompletionField>().active.as_ref().unwrap().selected,
+            state
+                .field::<CompletionField>()
+                .active
+                .as_ref()
+                .unwrap()
+                .selected,
             1
         );
 
@@ -699,15 +703,17 @@ mod tests {
     fn explicit_trigger_and_escape_close() {
         let state = EditorState::create("/t", (autocomplete(), slash_source()));
         let state = state
-            .update(
-                TransactionSpec::new()
-                    .cursor(2)
-                    .effect(StartCompletion),
-            )
+            .update(TransactionSpec::new().cursor(2).effect(StartCompletion))
             .unwrap()
             .into_state();
         assert_eq!(
-            state.field::<CompletionField>().active.as_ref().unwrap().options[0].label,
+            state
+                .field::<CompletionField>()
+                .active
+                .as_ref()
+                .unwrap()
+                .options[0]
+                .label,
             "Task"
         );
 

@@ -122,11 +122,11 @@ impl StateField for SearchField {
             return value;
         }
 
-        if let Some(SetSearchQuery(q)) = tr.effects_of::<SetSearchQuery>().next() {
-            if value.query != *q {
-                value.query = q.clone();
-                dirty = true;
-            }
+        if let Some(SetSearchQuery(q)) = tr.effects_of::<SetSearchQuery>().next()
+            && value.query != *q
+        {
+            value.query = q.clone();
+            dirty = true;
         }
 
         if tr.effects_of::<ToggleCaseSensitive>().next().is_some() {
@@ -238,7 +238,10 @@ fn is_word_char(c: char) -> bool {
 }
 
 fn is_whole_word(s: &str, start: usize, end: usize) -> bool {
-    let before_ok = s[..start].chars().next_back().is_none_or(|c| !is_word_char(c));
+    let before_ok = s[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !is_word_char(c));
     let after_ok = s[end..].chars().next().is_none_or(|c| !is_word_char(c));
     before_ok && after_ok
 }
@@ -472,12 +475,7 @@ struct SyncQueryPlugin {
 }
 
 impl ViewPlugin for SyncQueryPlugin {
-    fn update(
-        &mut self,
-        update: &ViewUpdate,
-        _viewport: Viewport,
-        cx: &mut Context<EditorView>,
-    ) {
+    fn update(&mut self, update: &ViewUpdate, _viewport: Viewport, cx: &mut Context<EditorView>) {
         if !update.doc_changed() {
             return;
         }
@@ -547,7 +545,14 @@ impl SearchBarView {
         let host_for_find_prev = self.host.clone();
         let host_for_find_esc = self.host.clone();
 
-        let is_dark = self.host.read(cx).state().facet::<ThemeFacet>().background.l < 0.5;
+        let is_dark = self
+            .host
+            .read(cx)
+            .state()
+            .facet::<ThemeFacet>()
+            .background
+            .l
+            < 0.5;
         let base_theme = if is_dark {
             EditorTheme::dark()
         } else {
@@ -931,12 +936,7 @@ impl SearchPanelPlugin {
 }
 
 impl ViewPlugin for SearchPanelPlugin {
-    fn update(
-        &mut self,
-        update: &ViewUpdate,
-        _viewport: Viewport,
-        cx: &mut Context<EditorView>,
-    ) {
+    fn update(&mut self, update: &ViewUpdate, _viewport: Viewport, cx: &mut Context<EditorView>) {
         let now_open = update
             .state
             .try_field::<SearchField>()
@@ -977,32 +977,31 @@ impl ViewPlugin for SearchPanelPlugin {
 /// - Docked interactive `SearchBarView` via [`ViewPlugin::panel`]
 /// - [`search_keymap()`] (`Mod-f`, `Mod-g`, `Mod-Shift-g`, `Mod-d`, `Escape`)
 pub fn search() -> Extension {
-    let field_ext =
-        StateFieldExt::new(SearchField).provide::<DecorationsFacet>(|search_state| {
-            if !search_state.open || search_state.matches.is_empty() {
-                return RangeSet::empty();
-            }
-            let match_bg = rgba(0xf9e2af44).into();
-            let active_bg = rgba(0xfab38788).into();
-            let entries = search_state
-                .matches
-                .iter()
-                .enumerate()
-                .map(|(idx, r)| {
-                    let bg = if search_state.active_match == Some(idx) {
-                        active_bg
-                    } else {
-                        match_bg
-                    };
-                    RangeEntry::new(
-                        r.start,
-                        r.end,
-                        Decoration::Mark(MarkStyle::default().with_background(bg)),
-                    )
-                })
-                .collect::<Vec<_>>();
-            RangeSet::of(entries)
-        });
+    let field_ext = StateFieldExt::new(SearchField).provide::<DecorationsFacet>(|search_state| {
+        if !search_state.open || search_state.matches.is_empty() {
+            return RangeSet::empty();
+        }
+        let match_bg = rgba(0xf9e2af44).into();
+        let active_bg = rgba(0xfab38788).into();
+        let entries = search_state
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| {
+                let bg = if search_state.active_match == Some(idx) {
+                    active_bg
+                } else {
+                    match_bg
+                };
+                RangeEntry::new(
+                    r.start,
+                    r.end,
+                    Decoration::Mark(MarkStyle::default().with_background(bg)),
+                )
+            })
+            .collect::<Vec<_>>();
+        RangeSet::of(entries)
+    });
 
     (
         field_ext,
@@ -1045,14 +1044,23 @@ mod tests {
             .unwrap()
             .into_state();
 
-        assert_eq!(state.field::<SearchField>().matches, vec![0..3, 8..11, 16..19]);
+        assert_eq!(
+            state.field::<SearchField>().matches,
+            vec![0..3, 8..11, 16..19]
+        );
         // Match decorations should be active automatically via DecorationsFacet!
         assert_eq!(state.facet::<DecorationsFacet>()[0].len(), 3);
 
         // Next match moves 0..3 -> 8..11 -> 16..19 -> wraps to 0..3
-        let state = state.update(find_next_spec(&state).unwrap()).unwrap().into_state();
+        let state = state
+            .update(find_next_spec(&state).unwrap())
+            .unwrap()
+            .into_state();
         assert_eq!(state.selection().main().as_range(), 0..3);
-        let state = state.update(find_next_spec(&state).unwrap()).unwrap().into_state();
+        let state = state
+            .update(find_next_spec(&state).unwrap())
+            .unwrap()
+            .into_state();
         assert_eq!(state.selection().main().as_range(), 8..11);
         let state = state
             .update(find_previous_spec(&state).unwrap())

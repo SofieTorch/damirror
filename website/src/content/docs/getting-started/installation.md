@@ -18,7 +18,7 @@ The `damirror` facade crate re-exports the core engine (`damirror-state` + `dami
 
 ```toml
 [dependencies]
-damirror = { path = "crates/damirror" } # or version once published
+damirror = "0.1.0-alpha.1"
 gpui = "0.3.0"
 ```
 
@@ -36,7 +36,7 @@ If you want the **bare editor engine** with zero default keybindings or plugins 
 
 ```toml
 [dependencies]
-damirror = { path = "crates/damirror", default-features = false }
+damirror = { version = "0.1.0-alpha.1", default-features = false }
 ```
 
 Or depend directly on individual crates in a workspace:

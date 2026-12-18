@@ -76,6 +76,9 @@ impl ErasedFacetInput {
     }
 }
 
+pub(crate) type ErasedValue = Arc<dyn Any + Send + Sync>;
+pub(crate) type FacetExtractFn = Arc<dyn Fn(&dyn Any) -> Vec<ErasedValue> + Send + Sync>;
+
 /// Type-erased dynamic provider mapping a [`StateField`](crate::field::StateField) value
 /// into zero, one, or many inputs for a target [`Facet`].
 #[derive(Clone)]
@@ -83,7 +86,7 @@ pub(crate) struct ErasedFacetProvider {
     pub facet_id: TypeId,
     pub field_id: TypeId,
     pub combine: CombineFn,
-    pub extract: Arc<dyn Fn(&dyn Any) -> Vec<Arc<dyn Any + Send + Sync>> + Send + Sync>,
+    pub extract: FacetExtractFn,
 }
 
 /// Creates an [`Extension`] contributing a static `value` to facet `F`.

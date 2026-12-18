@@ -3,6 +3,11 @@ name = "damirror-search"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Official Find & Replace and multi-cursor Select Next Occurrence plugin for damirror"
 
 [dependencies]

@@ -277,7 +277,10 @@ impl EditorState {
         let new_doc = changes.apply(&self.doc)?;
         let new_selection = match spec.selection {
             Some(sel) => sel.clamp(new_doc.len_bytes()),
-            None => self.selection.map(&changes.desc()).clamp(new_doc.len_bytes()),
+            None => self
+                .selection
+                .map(&changes.desc())
+                .clamp(new_doc.len_bytes()),
         };
 
         let annotations = build_annotation_map(spec.annotations);
@@ -308,7 +311,10 @@ impl EditorState {
                 Some(cs.compose(&more)?)
             }
             (None, true) => None,
-            (None, false) => Some(ChangeSet::from_specs(tr.new_doc.len_bytes(), extra.changes)?),
+            (None, false) => Some(ChangeSet::from_specs(
+                tr.new_doc.len_bytes(),
+                extra.changes,
+            )?),
         };
 
         if let Some(ecs) = extra_cs {
@@ -361,7 +367,9 @@ impl EditorState {
     }
 }
 
-fn build_annotation_map(annotations: Vec<Annotation>) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
+fn build_annotation_map(
+    annotations: Vec<Annotation>,
+) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
     let mut map = HashMap::with_capacity(annotations.len());
     for ann in annotations {
         map.insert(ann.type_id, ann.value);

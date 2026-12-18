@@ -198,12 +198,8 @@ impl<T> RangeSet<T> {
     where
         T: Clone,
     {
-        let mut entries: Vec<RangeEntry<T>> = self
-            .entries
-            .iter()
-            .filter(|e| keep(e))
-            .cloned()
-            .collect();
+        let mut entries: Vec<RangeEntry<T>> =
+            self.entries.iter().filter(|e| keep(e)).cloned().collect();
         entries.extend(add);
         Self::of(entries)
     }
@@ -288,10 +284,8 @@ mod tests {
         // Delete "hello " (0..6) -> "world" (0..5)
         let cs = ChangeSet::from_specs(11, [ChangeSpec::delete(0..6)]).unwrap();
         let mapped = set.map(&cs.desc());
-        let values: Vec<(usize, usize, &str)> = mapped
-            .iter()
-            .map(|e| (e.from, e.to, e.value))
-            .collect();
+        let values: Vec<(usize, usize, &str)> =
+            mapped.iter().map(|e| (e.from, e.to, e.value)).collect();
         // "hello" collapsed, widget at 5 was strictly inside 0..6 so dropped, "world" shifted to 0..5
         assert_eq!(values, vec![(0, 5, "world")]);
     }

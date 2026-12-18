@@ -164,8 +164,7 @@ impl Element for EditorElement {
 
         // Clamp scroll_y if viewport resized taller.
         let total_before = self.view.read(cx).height_map.total_height();
-        let max_scroll =
-            (total_before + theme.padding_y * 2.0 - bounds.size.height).max(px(0.0));
+        let max_scroll = (total_before + theme.padding_y * 2.0 - bounds.size.height).max(px(0.0));
         if scroll_y > max_scroll {
             scroll_y = max_scroll;
             self.view.update(cx, |view, _| view.scroll_y = scroll_y);
@@ -210,7 +209,8 @@ impl Element for EditorElement {
                         window,
                         cx,
                     );
-                    let widget_origin = point(content_origin.x, content_origin.y + cur_y - scroll_y);
+                    let widget_origin =
+                        point(content_origin.x, content_origin.y + cur_y - scroll_y);
                     elem.prepaint_at(widget_origin, window, cx);
                     interactive_regions.push(InteractiveRegion {
                         doc_range: rep.doc_range.clone(),
@@ -289,10 +289,8 @@ impl Element for EditorElement {
             );
 
             for mut iw in line_inline_widgets {
-                let screen_origin = point(
-                    origin.x + iw.local_origin.x,
-                    origin.y + iw.local_origin.y,
-                );
+                let screen_origin =
+                    point(origin.x + iw.local_origin.x, origin.y + iw.local_origin.y);
                 iw.element.prepaint_at(screen_origin, window, cx);
                 interactive_regions.push(InteractiveRegion {
                     doc_range: (line_info.from + iw.local_doc_range.start)
@@ -326,12 +324,10 @@ impl Element for EditorElement {
                             underline: None,
                             strikethrough: None,
                         };
-                        let shaped = window.text_system().shape_line(
-                            marker.text,
-                            font_size,
-                            &[run],
-                            None,
-                        );
+                        let shaped =
+                            window
+                                .text_system()
+                                .shape_line(marker.text, font_size, &[run], None);
                         let x_origin = if g.align_right() {
                             col_x + (col_w - shaped.width - px(8.0)).max(px(4.0))
                         } else {
@@ -368,10 +364,7 @@ impl Element for EditorElement {
                     window,
                     cx,
                 );
-                let widget_origin = point(
-                    content_origin.x,
-                    origin.y + line_h + below_h,
-                );
+                let widget_origin = point(content_origin.x, origin.y + line_h + below_h);
                 elem.prepaint_at(widget_origin, window, cx);
                 interactive_regions.push(InteractiveRegion {
                     doc_range: bw.doc_pos..bw.doc_pos,
@@ -387,18 +380,17 @@ impl Element for EditorElement {
             line_idx += 1;
         }
 
-        let viewport = if let (Some(first), Some(last)) =
-            (visible_lines.first(), visible_lines.last())
-        {
-            Viewport {
-                from: first.line_info.from,
-                to: last.line_info.to_with_newline,
-                first_line: first.line_info.index,
-                last_line_excl: last.line_info.index + 1,
-            }
-        } else {
-            Viewport::default()
-        };
+        let viewport =
+            if let (Some(first), Some(last)) = (visible_lines.first(), visible_lines.last()) {
+                Viewport {
+                    from: first.line_info.from,
+                    to: last.line_info.to_with_newline,
+                    first_line: first.line_info.index,
+                    last_line_excl: last.line_info.index + 1,
+                }
+            } else {
+                Viewport::default()
+            };
 
         let mut snapshot = LayoutSnapshot::build(
             doc_version,
@@ -428,7 +420,8 @@ impl Element for EditorElement {
                     .max(bounds.origin.x + px(4.0));
                 let tip_x = anchor.origin.x.clamp(bounds.origin.x + px(4.0), max_x);
                 let below_y = anchor.origin.y + anchor.size.height + px(4.0);
-                let above_y = (anchor.origin.y - sz.height - px(4.0)).max(bounds.origin.y + px(4.0));
+                let above_y =
+                    (anchor.origin.y - sz.height - px(4.0)).max(bounds.origin.y + px(4.0));
                 let fits_below = below_y + sz.height <= bounds.origin.y + bounds.size.height;
                 let tip_y = if tip.above || !fits_below {
                     above_y
@@ -506,8 +499,7 @@ impl Element for EditorElement {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // 0. Gutter background, markers, and separator border
             if gutter_w > px(0.0) {
-                let gutter_bounds =
-                    Bounds::new(bounds.origin, size(gutter_w, bounds.size.height));
+                let gutter_bounds = Bounds::new(bounds.origin, size(gutter_w, bounds.size.height));
                 window.paint_quad(fill(gutter_bounds, theme.gutter_background));
 
                 let divider_bounds = Bounds::new(
@@ -557,7 +549,9 @@ impl Element for EditorElement {
 
             // 2. Selection highlights (strict half-open VisualRow intersections)
             for sel_range in selection.ranges() {
-                for screen_rect in prepaint.snapshot.selection_rects_for_range(sel_range.as_range())
+                for screen_rect in prepaint
+                    .snapshot
+                    .selection_rects_for_range(sel_range.as_range())
                 {
                     window.paint_quad(fill(screen_rect, theme.selection));
                 }
@@ -599,28 +593,26 @@ impl Element for EditorElement {
                                 vl.origin.y + rrow.y_local_top + rrow.baseline_offset;
                             for seg in &rrow.segments {
                                 if let RichSegment::Text {
-                                    x_offset,
-                                    shaped,
-                                    ..
+                                    x_offset, shaped, ..
                                 } = seg
                                 {
                                     let glyph_h = shaped.ascent + shaped.descent;
-                                    let (seg_origin, seg_lh, bg_origin, bg_lh) = if glyph_h > px(0.0)
-                                    {
-                                        let top = row_baseline_y - shaped.ascent;
-                                        (
-                                            point(vl.origin.x + *x_offset, top),
-                                            glyph_h,
-                                            point(vl.origin.x + *x_offset, top - px(2.0)),
-                                            glyph_h + px(4.0),
-                                        )
-                                    } else {
-                                        let o = point(
-                                            vl.origin.x + *x_offset,
-                                            vl.origin.y + rrow.y_local_top,
-                                        );
-                                        (o, rrow.height, o, rrow.height)
-                                    };
+                                    let (seg_origin, seg_lh, bg_origin, bg_lh) =
+                                        if glyph_h > px(0.0) {
+                                            let top = row_baseline_y - shaped.ascent;
+                                            (
+                                                point(vl.origin.x + *x_offset, top),
+                                                glyph_h,
+                                                point(vl.origin.x + *x_offset, top - px(2.0)),
+                                                glyph_h + px(4.0),
+                                            )
+                                        } else {
+                                            let o = point(
+                                                vl.origin.x + *x_offset,
+                                                vl.origin.y + rrow.y_local_top,
+                                            );
+                                            (o, rrow.height, o, rrow.height)
+                                        };
                                     let _ = shaped.paint_background(
                                         bg_origin,
                                         bg_lh,
@@ -670,12 +662,11 @@ impl Element for EditorElement {
 
             // 7. Subtle vertical scrollbar thumb
             if prepaint.total_content_height > bounds.size.height && bounds.size.height > px(20.0) {
-                let ratio =
-                    (f32::from(bounds.size.height) / f32::from(prepaint.total_content_height))
-                        .clamp(0.05, 1.0);
+                let ratio = (f32::from(bounds.size.height)
+                    / f32::from(prepaint.total_content_height))
+                .clamp(0.05, 1.0);
                 let thumb_h = (bounds.size.height * ratio).max(px(24.0));
-                let max_scroll =
-                    (prepaint.total_content_height - bounds.size.height).max(px(1.0));
+                let max_scroll = (prepaint.total_content_height - bounds.size.height).max(px(1.0));
                 let scroll_frac =
                     (f32::from(prepaint.snapshot.scroll_y) / f32::from(max_scroll)).clamp(0.0, 1.0);
                 let track_travel = (bounds.size.height - thumb_h - px(8.0)).max(px(0.0));

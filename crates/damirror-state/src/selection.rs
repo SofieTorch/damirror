@@ -219,16 +219,16 @@ impl EditorSelection {
     ///
     /// Overlapping or duplicate ranges are merged automatically while keeping
     /// track of `main_index`. Panics if `ranges` is empty.
-    pub fn create(
-        ranges: impl IntoIterator<Item = SelectionRange>,
-        main_index: usize,
-    ) -> Self {
+    pub fn create(ranges: impl IntoIterator<Item = SelectionRange>, main_index: usize) -> Self {
         let mut tagged: Vec<(SelectionRange, bool)> = ranges
             .into_iter()
             .enumerate()
             .map(|(i, r)| (r, i == main_index))
             .collect();
-        assert!(!tagged.is_empty(), "EditorSelection requires at least one range");
+        assert!(
+            !tagged.is_empty(),
+            "EditorSelection requires at least one range"
+        );
 
         tagged.sort_by_key(|(r, _)| (r.from(), r.to()));
 
@@ -288,10 +288,7 @@ impl EditorSelection {
         if changes.is_empty() {
             return self.clone();
         }
-        Self::create(
-            self.ranges.iter().map(|r| r.map(changes)),
-            self.main_index,
-        )
+        Self::create(self.ranges.iter().map(|r| r.map(changes)), self.main_index)
     }
 
     /// Clamps all ranges to `0..=doc_len` and re-normalizes.
@@ -327,10 +324,8 @@ mod tests {
 
     #[test]
     fn maps_selection_across_edits() {
-        let sel = EditorSelection::create(
-            [SelectionRange::cursor(2), SelectionRange::range(5, 8)],
-            1,
-        );
+        let sel =
+            EditorSelection::create([SelectionRange::cursor(2), SelectionRange::range(5, 8)], 1);
         let cs = ChangeSet::from_specs(10, [ChangeSpec::insert(2, "XYZ")]).unwrap();
         let mapped = sel.map(&cs.desc());
         assert_eq!(mapped.ranges()[0], SelectionRange::cursor(5));

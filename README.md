@@ -58,18 +58,38 @@ cargo test -p damirror --test cursor_navigation
 
 # End-to-end headless GPUI boot & interaction tests for both examples
 cargo test -p damirror --test examples_smoke
+
+# Named regression suite locking down every historical bug
+cargo test -p damirror --test regressions
 ```
 
-### Build & Docs Checks
+### Build, Lint & Docs Checks
 ```sh
+# Format & Clippy (matches CI)
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+
 # Compile-check all crates and examples
 cargo check --workspace --examples
 
-# Verify the bare facade builds without default `commands` feature
+# Verify the bare facade builds without default features
 cargo check -p damirror --no-default-features --lib
 
 # Generate and open local Rust API documentation
-cargo doc --workspace --no-deps --open
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --open
+```
+
+### Publishing (`crates.io` — `0.1.0-alpha.1`)
+```sh
+# Dry-run workspace packaging
+cargo publish --workspace --dry-run
+
+# Authenticate once, then publish all 6 crates in dependency order
+cargo login
+cargo publish --workspace
+
+# Or trigger automated GitHub Actions release (requires CARGO_REGISTRY_TOKEN secret):
+git tag v0.1.0-alpha.1 && git push --tags
 ```
 
 ### Docs Website (Astro + Starlight)

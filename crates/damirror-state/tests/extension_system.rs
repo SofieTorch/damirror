@@ -162,7 +162,10 @@ fn external_history_plugin_undo_redo_and_depth_limit() {
     assert!(!tr1.is_user_event("delete"));
     state = tr1.into_state();
     assert_eq!(state.doc().to_string(), "hello world");
-    assert_eq!(state.field::<history_plugin::HistoryField>().undo_depth(), 1);
+    assert_eq!(
+        state.field::<history_plugin::HistoryField>().undo_depth(),
+        1
+    );
 
     // Edit 2: "hello world" -> "hello rust"
     state = state
@@ -186,12 +189,18 @@ fn external_history_plugin_undo_redo_and_depth_limit() {
     state = history_plugin::undo(&state).unwrap().into_state();
     assert_eq!(state.doc().to_string(), "hello world");
     assert_eq!(state.selection().main().head, 11);
-    assert_eq!(state.field::<history_plugin::HistoryField>().redo_depth(), 2);
+    assert_eq!(
+        state.field::<history_plugin::HistoryField>().redo_depth(),
+        2
+    );
 
     // Redo once
     state = history_plugin::redo(&state).unwrap().into_state();
     assert_eq!(state.doc().to_string(), "hello rust");
-    assert_eq!(state.field::<history_plugin::HistoryField>().redo_depth(), 1);
+    assert_eq!(
+        state.field::<history_plugin::HistoryField>().redo_depth(),
+        1
+    );
 
     // New edit clears redo stack
     state = state
@@ -199,7 +208,10 @@ fn external_history_plugin_undo_redo_and_depth_limit() {
         .unwrap()
         .into_state();
     assert_eq!(state.doc().to_string(), "hello rust?");
-    assert_eq!(state.field::<history_plugin::HistoryField>().redo_depth(), 0);
+    assert_eq!(
+        state.field::<history_plugin::HistoryField>().redo_depth(),
+        0
+    );
     assert!(history_plugin::redo(&state).is_none());
 
     // Respect max_depth = 3 (we've done 4 edits total on done stack, oldest trimmed)
@@ -207,7 +219,10 @@ fn external_history_plugin_undo_redo_and_depth_limit() {
         .update(TransactionSpec::new().insert(0, ">> "))
         .unwrap()
         .into_state();
-    assert_eq!(state.field::<history_plugin::HistoryField>().undo_depth(), 3);
+    assert_eq!(
+        state.field::<history_plugin::HistoryField>().undo_depth(),
+        3
+    );
 }
 
 #[test]
@@ -362,7 +377,10 @@ fn compartment_reconfiguration_toggles_readonly_and_preserves_history() {
         .unwrap()
         .into_state();
     assert_eq!(state.doc().to_string(), "hello world");
-    assert_eq!(state.field::<history_plugin::HistoryField>().undo_depth(), 1);
+    assert_eq!(
+        state.field::<history_plugin::HistoryField>().undo_depth(),
+        1
+    );
 
     // ReconfigureAll can swap the root tree while keeping HistoryField alive if re-included.
     let state = state
@@ -373,7 +391,10 @@ fn compartment_reconfiguration_toggles_readonly_and_preserves_history() {
         .unwrap()
         .into_state();
     assert_eq!(*state.facet::<TabSize>(), 4);
-    assert_eq!(state.field::<history_plugin::HistoryField>().undo_depth(), 1);
+    assert_eq!(
+        state.field::<history_plugin::HistoryField>().undo_depth(),
+        1
+    );
 }
 
 #[test]
@@ -452,10 +473,7 @@ fn view_data_preserves_precedence_order_for_damirror_view() {
         ),
     );
 
-    let plugins: Vec<&str> = state
-        .view_data::<DummyViewPlugin>()
-        .map(|p| p.0)
-        .collect();
+    let plugins: Vec<&str> = state.view_data::<DummyViewPlugin>().map(|p| p.0).collect();
     assert_eq!(plugins, vec!["high", "default"]);
 }
 
@@ -488,9 +506,9 @@ fn compartment_adds_and_removes_state_fields_dynamically() {
 
     // Dynamically add CharCountField via Compartment::reconfigure.
     let state = state
-        .update(TransactionSpec::new().raw_effect(slot.reconfigure(
-            StateFieldExt::new(CharCountField).provide::<MetricFacet>(|&n| n),
-        )))
+        .update(TransactionSpec::new().raw_effect(
+            slot.reconfigure(StateFieldExt::new(CharCountField).provide::<MetricFacet>(|&n| n)),
+        ))
         .unwrap()
         .into_state();
     assert_eq!(*state.field::<CharCountField>(), 7);
@@ -540,11 +558,8 @@ fn multi_cursor_edit_and_undo_roundtrip() {
         ],
         0,
     );
-    let state = EditorState::create_with_selection(
-        "foo bar baz",
-        init_sel,
-        history_plugin::history(10),
-    );
+    let state =
+        EditorState::create_with_selection("foo bar baz", init_sel, history_plugin::history(10));
 
     let tr = state
         .update(

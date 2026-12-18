@@ -1,7 +1,12 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
+const siteUrl = process.env.SITE_URL || 'https://sofietorch.github.io';
+const basePath = process.env.BASE_PATH || '';
+
 export default defineConfig({
+  site: siteUrl,
+  base: basePath || '/',
   integrations: [
     starlight({
       title: 'damirror',
@@ -10,9 +15,14 @@ export default defineConfig({
       customCss: ['./src/styles/custom.css'],
       social: [
         {
+          icon: 'github',
+          label: 'GitHub',
+          href: 'https://github.com/SofieTorch/damirror',
+        },
+        {
           icon: 'document',
           label: 'Rust API Docs',
-          href: '/api/damirror/index.html',
+          href: `${basePath}/api/damirror/index.html`,
         },
       ],
       sidebar: [

@@ -137,8 +137,7 @@ fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
 fn typst_demo_plugin() -> Extension {
     // Combines our syntax highlighter StateField + a custom `Mod-b` bold-wrap keybinding!
     (
-        StateFieldExt::new(TypstDemoHighlight)
-            .provide::<DecorationsFacet>(|decs| decs.clone()),
+        StateFieldExt::new(TypstDemoHighlight).provide::<DecorationsFacet>(|decs| decs.clone()),
         keymap([KeyBinding::new("Mod-b", |view, _, cx| {
             let state = view.state();
             let mut changes = Vec::new();
@@ -277,7 +276,9 @@ impl DemoApp {
 
     pub(crate) fn toggle_theme(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.is_dark = !self.is_dark;
-        let eff = self.palette_slot.reconfigure(Self::palette_ext(self.is_dark));
+        let eff = self
+            .palette_slot
+            .reconfigure(Self::palette_ext(self.is_dark));
         self.editor.update(cx, |view, cx| {
             let _ = view.dispatch(TransactionSpec::new().raw_effect(eff), cx);
         });
@@ -406,11 +407,7 @@ impl Render for DemoApp {
                                             this.toggle_theme(window, cx)
                                         }),
                                     )
-                                    .child(if self.is_dark {
-                                        "Light"
-                                    } else {
-                                        "Dark"
-                                    }),
+                                    .child(if self.is_dark { "Light" } else { "Dark" }),
                             ),
                     ),
             )

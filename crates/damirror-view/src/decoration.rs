@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use damirror_state::{EditorState, Extension, Facet, RangeSet, facet_of};
 use gpui::{
-    AnyElement, App, Entity, FontStyle, FontWeight, Hsla, Pixels, SharedString,
-    StrikethroughStyle, UnderlineStyle, Window, px,
+    AnyElement, App, Entity, FontStyle, FontWeight, Hsla, Pixels, SharedString, StrikethroughStyle,
+    UnderlineStyle, Window, px,
 };
 
 use crate::view::EditorView;

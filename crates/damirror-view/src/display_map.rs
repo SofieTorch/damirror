@@ -180,7 +180,9 @@ impl LineProjection {
                         || (pos == local_doc_range.end && assoc == Assoc::Before)
                     {
                         return disp_range.start
-                            + pos.saturating_sub(local_doc_range.start).min(disp_range.len());
+                            + pos
+                                .saturating_sub(local_doc_range.start)
+                                .min(disp_range.len());
                     }
                 }
                 LinePiece::Hidden {
@@ -418,16 +420,14 @@ pub fn collect_inline_decorations(
                     widget,
                     side,
                     block: false,
-                } => {
-                    if entry.from >= line_info.from && entry.from <= line_info.to {
-                        let pos = entry.from - line_info.from;
-                        out.push(InlineDeco {
-                            local_range: pos..pos,
-                            side: *side,
-                            widget: Some(Arc::clone(widget)),
-                            is_replace: false,
-                        });
-                    }
+                } if entry.from >= line_info.from && entry.from <= line_info.to => {
+                    let pos = entry.from - line_info.from;
+                    out.push(InlineDeco {
+                        local_range: pos..pos,
+                        side: *side,
+                        widget: Some(Arc::clone(widget)),
+                        is_replace: false,
+                    });
                 }
                 _ => {}
             }

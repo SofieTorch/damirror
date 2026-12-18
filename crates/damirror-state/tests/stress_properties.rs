@@ -3,9 +3,7 @@
 //! mapping monotonicity, RangeSet mapping invariants, and grapheme stepping across
 //! hundreds of randomized multi-edit Unicode documents.
 
-use damirror_state::{
-    Assoc, ChangeSet, ChangeSpec, RangeEntry, RangeSet, Text,
-};
+use damirror_state::{Assoc, ChangeSet, ChangeSpec, RangeEntry, RangeSet, Text};
 
 struct Rng(u64);
 
@@ -63,9 +61,7 @@ fn random_change_set(doc: &Text, rng: &mut Rng) -> ChangeSet {
     cuts.sort_unstable();
 
     let mut specs = Vec::with_capacity(edit_count);
-    for pair in cuts.chunks_exact(2) {
-        let from = pair[0];
-        let to = pair[1];
+    for &[from, to] in cuts.as_chunks::<2>().0 {
         let insert = TOKENS[rng.range(TOKENS.len())];
         specs.push(ChangeSpec::replace(from..to, insert));
     }

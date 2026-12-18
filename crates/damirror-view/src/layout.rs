@@ -138,7 +138,7 @@ impl HeightMap {
         self.bit.fill(0.0);
         for i in 1..=n {
             self.bit[i] += self.heights[i - 1];
-            let parent = i + (i & i.wrapping_neg());
+            let parent = i + i.isolate_lowest_one();
             if parent <= n {
                 self.bit[parent] += self.bit[i];
             }
@@ -170,14 +170,18 @@ impl HeightMap {
         let n = self.heights.len();
         while i <= n {
             self.bit[i] += delta;
-            i += i & i.wrapping_neg();
+            i += i.isolate_lowest_one();
         }
         true
     }
 
     #[inline]
     pub fn line_height(&self, index: usize) -> Pixels {
-        px(self.heights.get(index).copied().unwrap_or(self.default_height))
+        px(self
+            .heights
+            .get(index)
+            .copied()
+            .unwrap_or(self.default_height))
     }
 
     /// Cumulative Y offset of the top of `line_index` in `O(log N)`.
@@ -186,7 +190,7 @@ impl HeightMap {
         let mut sum = 0.0f32;
         while i > 0 {
             sum += self.bit[i];
-            i -= i & i.wrapping_neg();
+            i -= i.isolate_lowest_one();
         }
         px(sum)
     }
@@ -545,9 +549,8 @@ impl LaidOutLine {
                             ..
                         } => {
                             if content_x <= *x_offset + *width {
-                                let rel = shaped.closest_index_for_x(
-                                    (content_x - *x_offset).max(px(0.0)),
-                                );
+                                let rel = shaped
+                                    .closest_index_for_x((content_x - *x_offset).max(px(0.0)));
                                 let doc_local = (local_doc_range.start + rel)
                                     .clamp(local_doc_range.start, local_doc_range.end);
                                 let snapped = snap_local_to_grapheme(
@@ -719,10 +722,10 @@ fn build_uniform_visual_rows(
 // Line Styling, TextRun Construction, Uniform & Rich Shaping
 // ---------------------------------------------------------------------------
 
-pub fn collect_line_decorations<'a>(
-    decorations: &'a [RangeSet<Decoration>],
+pub fn collect_line_decorations(
+    decorations: &[RangeSet<Decoration>],
     line_info: LineInfo,
-) -> (LineStyle, Vec<(Range<usize>, &'a MarkStyle)>) {
+) -> (LineStyle, Vec<(Range<usize>, &MarkStyle)>) {
     let mut line_style = LineStyle::default();
     let mut marks = Vec::new();
 
@@ -935,7 +938,8 @@ pub fn shape_uniform_line_projected(
         .and_then(|mut lines| lines.drain(..).next())
         .unwrap_or_default();
 
-    let rows = build_uniform_visual_rows(&wrapped, &projection, line_height, line_style.padding_top);
+    let rows =
+        build_uniform_visual_rows(&wrapped, &projection, line_height, line_style.padding_top);
     let display_len = effective_text.len();
 
     LaidOutLine::Uniform {
@@ -1056,14 +1060,18 @@ pub fn shape_rich_line(
                 // Split on mark/IME boundaries AND wrap opportunities (after ASCII spaces / CJK).
                 let mut cuts = vec![local_doc_range.start, local_doc_range.end];
                 for (mr, _) in marks {
-                    let a = snap_to_char_boundary(line_text, mr.start).clamp(local_doc_range.start, local_doc_range.end);
-                    let b = snap_to_char_boundary(line_text, mr.end).clamp(local_doc_range.start, local_doc_range.end);
+                    let a = snap_to_char_boundary(line_text, mr.start)
+                        .clamp(local_doc_range.start, local_doc_range.end);
+                    let b = snap_to_char_boundary(line_text, mr.end)
+                        .clamp(local_doc_range.start, local_doc_range.end);
                     cuts.push(a);
                     cuts.push(b);
                 }
                 if let Some(ime) = &ime_local_range {
-                    let a = snap_to_char_boundary(line_text, ime.start).clamp(local_doc_range.start, local_doc_range.end);
-                    let b = snap_to_char_boundary(line_text, ime.end).clamp(local_doc_range.start, local_doc_range.end);
+                    let a = snap_to_char_boundary(line_text, ime.start)
+                        .clamp(local_doc_range.start, local_doc_range.end);
+                    let b = snap_to_char_boundary(line_text, ime.end)
+                        .clamp(local_doc_range.start, local_doc_range.end);
                     cuts.push(a);
                     cuts.push(b);
                 }
@@ -1204,7 +1212,12 @@ pub fn shape_rich_line(
                 width,
                 row_height,
                 ..
-            } => (*width, *row_height, local_doc_range.start, local_doc_range.end),
+            } => (
+                *width,
+                *row_height,
+                local_doc_range.start,
+                local_doc_range.end,
+            ),
         };
 
         if let Some(max_w) = wrap_width
@@ -1527,7 +1540,10 @@ impl LayoutSnapshot {
         let local_byte = doc_offset
             .saturating_sub(vl.line_info.from)
             .min(vl.line_info.len_bytes());
-        Some(vl.laid_out.x_for_local_offset_in_row(vr.sub_row, local_byte))
+        Some(
+            vl.laid_out
+                .x_for_local_offset_in_row(vr.sub_row, local_byte),
+        )
     }
 
     pub fn offset_for_x_in_visual_row(
@@ -1665,7 +1681,9 @@ impl LayoutSnapshot {
         let local_byte = doc_offset
             .saturating_sub(vl.line_info.from)
             .min(vl.line_info.len_bytes());
-        let x = vl.laid_out.x_for_local_offset_in_row(vr.sub_row, local_byte);
+        let x = vl
+            .laid_out
+            .x_for_local_offset_in_row(vr.sub_row, local_byte);
         Some(Bounds::new(
             point(vr.x_origin + x, vr.y_top),
             Size {
@@ -1896,7 +1914,10 @@ mod tests {
 
         let cs = ChangeSet::from_specs(
             old_doc.len_bytes(),
-            [damirror_state::ChangeSpec::insert(old_doc.len_bytes(), "\n")],
+            [damirror_state::ChangeSpec::insert(
+                old_doc.len_bytes(),
+                "\n",
+            )],
         )
         .unwrap();
         let new_doc = cs.apply(&old_doc).unwrap();

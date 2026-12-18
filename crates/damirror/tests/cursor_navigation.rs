@@ -9,9 +9,7 @@ use damirror::{
     Affinity, Decoration, DecorationsFacet, EditorSelection, EditorState, EditorTheme, EditorView,
     LineStyle, MarkStyle, Panel, PanelPosition, RangeEntry, RangeSet, SelectionRange, TooltipSpec,
     TransactionSpec, Widget, panel, theme, tooltip,
-    view::cursor::{
-        move_to_visual_line_boundary_spec, move_vertically_spec, visual_line_range_at,
-    },
+    view::cursor::{move_to_visual_line_boundary_spec, move_vertically_spec, visual_line_range_at},
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, Entity, FontWeight, IntoElement, ParentElement, Styled,

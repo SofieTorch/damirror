@@ -54,13 +54,19 @@ impl fmt::Display for ChangeError {
                 write!(f, "change end {to} exceeds document length {doc_len}")
             }
             Self::Overlapping { prev_to, next_from } => {
-                write!(f, "overlapping changes: previous ended at {prev_to}, next started at {next_from}")
+                write!(
+                    f,
+                    "overlapping changes: previous ended at {prev_to}, next started at {next_from}"
+                )
             }
             Self::NotCharBoundary { offset } => {
                 write!(f, "offset {offset} is not a UTF-8 character boundary")
             }
             Self::LengthMismatch { expected, actual } => {
-                write!(f, "document length mismatch: expected {expected}, got {actual}")
+                write!(
+                    f,
+                    "document length mismatch: expected {expected}, got {actual}"
+                )
             }
         }
     }
@@ -793,9 +799,9 @@ mod tests {
         let c2 = ChangeSet::from_specs(
             d1.len_bytes(),
             [
-                ChangeSpec::insert(0, ">>"),       // >>aHELLOdef!
-                ChangeSpec::replace(3..7, "i"),    // >>aHEi... wait: "aHELLOdef!"[3..7] = "LLOd"
-                ChangeSpec::delete(9..10),         // remove "!"
+                ChangeSpec::insert(0, ">>"),    // >>aHELLOdef!
+                ChangeSpec::replace(3..7, "i"), // >>aHEi... wait: "aHELLOdef!"[3..7] = "LLOd"
+                ChangeSpec::delete(9..10),      // remove "!"
             ],
         )
         .unwrap();
@@ -806,7 +812,10 @@ mod tests {
         assert_eq!(d2_composed, d2);
 
         // And invert of composed restores doc.
-        assert_eq!(composed.invert(&doc).unwrap().apply(&d2_composed).unwrap(), doc);
+        assert_eq!(
+            composed.invert(&doc).unwrap().apply(&d2_composed).unwrap(),
+            doc
+        );
     }
 
     #[test]
@@ -827,9 +836,15 @@ mod tests {
         assert_eq!(desc.map_pos(4, Assoc::After), 5);
 
         assert_eq!(desc.map_pos_opt(2, Assoc::Before, MapMode::TrackDel), None);
-        assert_eq!(desc.map_pos_opt(1, Assoc::Before, MapMode::TrackDel), Some(1));
+        assert_eq!(
+            desc.map_pos_opt(1, Assoc::Before, MapMode::TrackDel),
+            Some(1)
+        );
         assert_eq!(desc.map_pos_opt(1, Assoc::After, MapMode::TrackAfter), None);
-        assert_eq!(desc.map_pos_opt(3, Assoc::Before, MapMode::TrackBefore), None);
+        assert_eq!(
+            desc.map_pos_opt(3, Assoc::Before, MapMode::TrackBefore),
+            None
+        );
     }
 
     #[test]
@@ -840,11 +855,9 @@ mod tests {
         assert_eq!(cs.map_pos(1, Assoc::After), 2);
 
         // Pure insert at 0 and EOF
-        let cs_ends = ChangeSet::from_specs(
-            2,
-            [ChangeSpec::insert(0, "["), ChangeSpec::insert(2, "]")],
-        )
-        .unwrap();
+        let cs_ends =
+            ChangeSet::from_specs(2, [ChangeSpec::insert(0, "["), ChangeSpec::insert(2, "]")])
+                .unwrap();
         assert_eq!(cs_ends.map_pos(0, Assoc::Before), 0);
         assert_eq!(cs_ends.map_pos(0, Assoc::After), 1);
         assert_eq!(cs_ends.map_pos(2, Assoc::Before), 3);
@@ -853,14 +866,14 @@ mod tests {
 
     #[test]
     fn rejects_overlapping_and_mid_utf8_changes() {
-        let err = ChangeSet::from_specs(
-            10,
-            [ChangeSpec::delete(1..5), ChangeSpec::delete(4..7)],
-        );
+        let err = ChangeSet::from_specs(10, [ChangeSpec::delete(1..5), ChangeSpec::delete(4..7)]);
         assert!(matches!(err, Err(ChangeError::Overlapping { .. })));
 
         let doc = Text::from("a😀b");
         let cs = ChangeSet::from_specs(doc.len_bytes(), [ChangeSpec::delete(2..4)]).unwrap();
-        assert!(matches!(cs.apply(&doc), Err(ChangeError::NotCharBoundary { .. })));
+        assert!(matches!(
+            cs.apply(&doc),
+            Err(ChangeError::NotCharBoundary { .. })
+        ));
     }
 }

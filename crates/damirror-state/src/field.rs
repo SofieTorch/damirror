@@ -25,6 +25,10 @@ pub trait StateField: Send + Sync + 'static {
     fn update(&self, value: Self::Value, tr: &Transaction) -> Self::Value;
 }
 
+type ErasedValue = Arc<dyn Any + Send + Sync>;
+type FieldCreateFn = Arc<dyn Fn(&EditorState) -> ErasedValue + Send + Sync>;
+type FieldUpdateFn = Arc<dyn Fn(&dyn Any, &Transaction) -> ErasedValue + Send + Sync>;
+
 /// Type-erased runtime descriptor for a [`StateField`].
 #[derive(Clone)]
 pub(crate) struct ErasedStateField {
@@ -32,10 +36,8 @@ pub(crate) struct ErasedStateField {
     pub type_name: &'static str,
     pub dependencies: Vec<TypeId>,
     pub providers: Vec<ErasedFacetProvider>,
-    pub create_fn: Arc<dyn Fn(&EditorState) -> Arc<dyn Any + Send + Sync> + Send + Sync>,
-    pub update_fn: Arc<
-        dyn Fn(&dyn Any, &Transaction) -> Arc<dyn Any + Send + Sync> + Send + Sync,
-    >,
+    pub create_fn: FieldCreateFn,
+    pub update_fn: FieldUpdateFn,
 }
 
 /// Builder wrapping a [`StateField`] implementation to attach dependencies and

@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-linux:
+    name: Rust (fmt, clippy, unit tests, rustdoc)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GPUI Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            pkg-config
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run unit & property tests
+        run: cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search
+
+      - name: Check bare facade (no default features)
+        run: cargo check -p damirror --no-default-features --lib
+
+      - name: Verify zero-warning rustdoc
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+  gpui-macos:
+    name: Headless GPUI, CoreText & Regressions (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check all examples compile
+        run: cargo check --workspace --examples
+
+      - name: Run CoreText multi-font cursor & layout stress tests
+        run: cargo test -p damirror --test cursor_navigation
+
+      - name: Run end-to-end headless GPUI example smoke tests
+        run: cargo test -p damirror --test examples_smoke
+
+      - name: Run named regression tests
+        run: cargo test -p damirror --test regressions
+
+  docs-site:
+    name: Astro + Starlight Docs Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        run: npm --prefix website ci
+
+      - name: Build Starlight site
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+          SITE_URL: "https://sofietorch.github.io"
+          BASE_PATH: "/damirror"
+        run: npm --prefix website run build

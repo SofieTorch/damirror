@@ -858,16 +858,16 @@ fn highlight_rust_line(
     let bytes = code.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'"' {
-            if let Some(rel) = code[i + 1..].find('"') {
-                entries.push(RangeEntry::new(
-                    line_from + i,
-                    line_from + i + rel + 2,
-                    Decoration::Mark(MarkStyle::color(str_fg)),
-                ));
-                i += rel + 2;
-                continue;
-            }
+        if bytes[i] == b'"'
+            && let Some(rel) = code[i + 1..].find('"')
+        {
+            entries.push(RangeEntry::new(
+                line_from + i,
+                line_from + i + rel + 2,
+                Decoration::Mark(MarkStyle::color(str_fg)),
+            ));
+            i += rel + 2;
+            continue;
         }
         if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
             let start = i;

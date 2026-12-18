@@ -266,8 +266,9 @@ impl Transaction {
     /// Consumes the transaction and returns the resulting [`EditorState`].
     #[inline]
     pub fn into_state(self) -> EditorState {
-        self.new_state
-            .expect("Transaction::into_state() is only available after EditorState::update completes")
+        self.new_state.expect(
+            "Transaction::into_state() is only available after EditorState::update completes",
+        )
     }
 
     /// Document changes performed by this transaction.
@@ -324,8 +325,7 @@ impl Transaction {
         let Some(UserEvent(ev)) = self.annotation::<UserEvent>() else {
             return false;
         };
-        ev == prefix
-            || (ev.starts_with(prefix) && ev.as_bytes().get(prefix.len()) == Some(&b'.'))
+        ev == prefix || (ev.starts_with(prefix) && ev.as_bytes().get(prefix.len()) == Some(&b'.'))
     }
 
     /// Returns `true` if a compartment or root reconfiguration occurred.

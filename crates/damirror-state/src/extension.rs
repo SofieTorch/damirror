@@ -122,7 +122,9 @@ impl Extension {
 
     /// Contributes a static value to facet `F`.
     pub fn facet<F: Facet>(value: F::Input) -> Self {
-        Self(ExtensionInner::FacetInput(ErasedFacetInput::new::<F>(value)))
+        Self(ExtensionInner::FacetInput(ErasedFacetInput::new::<F>(
+            value,
+        )))
     }
 
     /// Wraps this extension at an explicit [`Precedence`] tier.
@@ -317,7 +319,10 @@ impl Configuration {
                     }
                 }
             }
-            let refs: Vec<&dyn Any> = owned_inputs.iter().map(|a| a.as_ref() as &dyn Any).collect();
+            let refs: Vec<&dyn Any> = owned_inputs
+                .iter()
+                .map(|a| a.as_ref() as &dyn Any)
+                .collect();
             let combined = (plan.combine)(&refs);
             outputs.insert(facet_id, combined);
         }
@@ -348,10 +353,13 @@ impl<'a> Collector<'a> {
             ExtensionInner::Empty => {}
             ExtensionInner::FacetInput(input) => {
                 let order = self.next_order();
-                let plan = self.facets.entry(input.facet_id).or_insert_with(|| FacetPlan {
-                    combine: input.combine,
-                    sources: Vec::new(),
-                });
+                let plan = self
+                    .facets
+                    .entry(input.facet_id)
+                    .or_insert_with(|| FacetPlan {
+                        combine: input.combine,
+                        sources: Vec::new(),
+                    });
                 plan.sources.push(FacetSource {
                     precedence: prec,
                     order,
@@ -378,13 +386,13 @@ impl<'a> Collector<'a> {
                     self.fields_in_order.push(field.clone());
                     for provider in &field.providers {
                         let order = self.next_order();
-                        let plan = self
-                            .facets
-                            .entry(provider.facet_id)
-                            .or_insert_with(|| FacetPlan {
-                                combine: provider.combine,
-                                sources: Vec::new(),
-                            });
+                        let plan =
+                            self.facets
+                                .entry(provider.facet_id)
+                                .or_insert_with(|| FacetPlan {
+                                    combine: provider.combine,
+                                    sources: Vec::new(),
+                                });
                         plan.sources.push(FacetSource {
                             precedence: prec,
                             order,

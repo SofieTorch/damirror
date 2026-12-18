@@ -447,9 +447,9 @@ impl EditorView {
         if row_top_doc < visible_top {
             self.scroll_y = row_top_doc.max(px(0.0));
         } else if row_bottom_doc > visible_bottom {
-            let max_scroll =
-                (self.height_map.total_height() + theme.padding_y * 2.0 - viewport_height)
-                    .max(px(0.0));
+            let max_scroll = (self.height_map.total_height() + theme.padding_y * 2.0
+                - viewport_height)
+                .max(px(0.0));
             self.scroll_y = (row_bottom_doc - (viewport_height - theme.padding_y * 2.0))
                 .clamp(px(0.0), max_scroll);
         }
@@ -616,7 +616,10 @@ impl EditorView {
                 )
             }
             _ => (
-                EditorSelection::create([SelectionRange::cursor_with_affinity(offset, affinity)], 0),
+                EditorSelection::create(
+                    [SelectionRange::cursor_with_affinity(offset, affinity)],
+                    0,
+                ),
                 DragState {
                     granularity: DragGranularity::Char,
                     anchor_range: offset..offset,
@@ -728,12 +731,7 @@ impl EditorView {
         self.drag_state = None;
     }
 
-    fn on_scroll(
-        &mut self,
-        event: &ScrollEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let theme = self.state.facet::<ThemeFacet>();
         let delta_y = match event.delta {
             ScrollDelta::Pixels(p) => -p.y,
@@ -742,12 +740,7 @@ impl EditorView {
         self.scroll_by(delta_y, cx);
     }
 
-    fn on_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // While an IME composition is active, let the OS IME handle navigation/confirm keys.
         if self.marked_range.is_some() {
             return;

@@ -228,11 +228,7 @@ pub fn move_horizontal_spec(
 }
 
 /// Moves cursors to the start or end of the current logical line.
-pub fn move_line_boundary_spec(
-    state: &EditorState,
-    to_end: bool,
-    extend: bool,
-) -> TransactionSpec {
+pub fn move_line_boundary_spec(state: &EditorState, to_end: bool, extend: bool) -> TransactionSpec {
     let doc = state.doc();
     let ranges: Vec<SelectionRange> = state
         .selection()
@@ -310,10 +306,8 @@ mod tests {
 
     #[test]
     fn multi_cursor_insert_and_grapheme_backspace() {
-        let sel = EditorSelection::create(
-            [SelectionRange::cursor(0), SelectionRange::cursor(4)],
-            0,
-        );
+        let sel =
+            EditorSelection::create([SelectionRange::cursor(0), SelectionRange::cursor(4)], 0);
         let state = EditorState::create_with_selection("foo bar", sel, ());
 
         let state = state

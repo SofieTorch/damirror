@@ -247,7 +247,11 @@ pub fn history() -> Extension {
 
 /// Configurable Undo/Redo history extension.
 pub fn history_with_config(config: HistoryConfig) -> Extension {
-    (StateFieldExt::new(HistoryField { config }), history_keymap()).into_extension()
+    (
+        StateFieldExt::new(HistoryField { config }),
+        history_keymap(),
+    )
+        .into_extension()
 }
 
 #[cfg(test)]
@@ -290,14 +294,26 @@ mod tests {
             .into_state();
         assert_eq!(state.field::<HistoryField>().undo_depth(), 2);
 
-        state = state.update(undo_spec(&state).unwrap()).unwrap().into_state();
+        state = state
+            .update(undo_spec(&state).unwrap())
+            .unwrap()
+            .into_state();
         assert_eq!(state.doc().to_string(), "hi");
-        state = state.update(undo_spec(&state).unwrap()).unwrap().into_state();
+        state = state
+            .update(undo_spec(&state).unwrap())
+            .unwrap()
+            .into_state();
         assert_eq!(state.doc().to_string(), "");
 
-        state = state.update(redo_spec(&state).unwrap()).unwrap().into_state();
+        state = state
+            .update(redo_spec(&state).unwrap())
+            .unwrap()
+            .into_state();
         assert_eq!(state.doc().to_string(), "hi");
-        state = state.update(redo_spec(&state).unwrap()).unwrap().into_state();
+        state = state
+            .update(redo_spec(&state).unwrap())
+            .unwrap()
+            .into_state();
         assert_eq!(state.doc().to_string(), "hi\n");
     }
 }

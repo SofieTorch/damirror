@@ -40,9 +40,9 @@ pub use damirror_view::{
 pub use damirror_commands::{
     HistoryConfig, HistoryField, HistoryState, default_keymap, delete_backward_spec,
     delete_forward_spec, delete_line_backward_spec, delete_word_backward_spec, history,
-    history_keymap, history_with_config, insert_tab_spec, insert_text_spec,
-    move_doc_boundary_spec, move_horizontal_spec, move_line_boundary_spec, redo, redo_spec,
-    select_all_spec, selected_text, undo, undo_spec,
+    history_keymap, history_with_config, insert_tab_spec, insert_text_spec, move_doc_boundary_spec,
+    move_horizontal_spec, move_line_boundary_spec, redo, redo_spec, select_all_spec, selected_text,
+    undo, undo_spec,
 };
 
 #[cfg(feature = "autocomplete")]

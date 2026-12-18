@@ -232,7 +232,8 @@ impl Text {
                     chunk_start = s;
                 }
                 Err(GraphemeIncomplete::PreContext(idx)) => {
-                    let (ctx_chunk, ctx_start, _, _) = self.rope.chunk_at_byte(idx.saturating_sub(1));
+                    let (ctx_chunk, ctx_start, _, _) =
+                        self.rope.chunk_at_byte(idx.saturating_sub(1));
                     cursor.provide_context(ctx_chunk, ctx_start);
                 }
                 Err(GraphemeIncomplete::PrevChunk) => {
@@ -270,7 +271,8 @@ impl Text {
                     chunk_start = s;
                 }
                 Err(GraphemeIncomplete::PreContext(idx)) => {
-                    let (ctx_chunk, ctx_start, _, _) = self.rope.chunk_at_byte(idx.saturating_sub(1));
+                    let (ctx_chunk, ctx_start, _, _) =
+                        self.rope.chunk_at_byte(idx.saturating_sub(1));
                     cursor.provide_context(ctx_chunk, ctx_start);
                 }
                 Err(GraphemeIncomplete::NextChunk) => {

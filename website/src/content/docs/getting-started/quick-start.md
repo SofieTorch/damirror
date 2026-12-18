@@ -95,4 +95,4 @@ editor.update(cx, |view, cx| {
 let text = editor.read(cx).state().doc().to_string();
 ```
 
-Next, read [State, Facets & Compartments](/concepts/state-and-extensions/) or jump straight into [Plugin Tutorial 1: Custom Keybindings](/tutorials/custom-keybindings/).
+Next, read [State, Facets & Compartments](../../concepts/state-and-extensions/) or jump straight into [Plugin Tutorial 1: Custom Keybindings](../../tutorials/custom-keybindings/).

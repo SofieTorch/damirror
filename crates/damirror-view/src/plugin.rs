@@ -34,12 +34,7 @@ pub struct Viewport {
 /// spawn async GPUI tasks, and can emit view-scoped [`Decoration`]s.
 pub trait ViewPlugin: 'static {
     /// Called after every dispatched transaction.
-    fn update(
-        &mut self,
-        _update: &ViewUpdate,
-        _viewport: Viewport,
-        _cx: &mut Context<EditorView>,
-    ) {
+    fn update(&mut self, _update: &ViewUpdate, _viewport: Viewport, _cx: &mut Context<EditorView>) {
     }
 
     /// Called when scrolling or resizing changes the visible [`Viewport`].
