@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["find_all_matches","find_next_spec","find_previous_spec","highlight_selection_matches","open_search_spec","replace_all_spec","replace_next_spec","search","search_keymap","select_next_occurrence_spec"],"struct":["CloseSearch","OpenSearch","SearchField","SearchQuery","SearchState","SetSearchQuery","ToggleCaseSensitive","ToggleWholeWord"]};

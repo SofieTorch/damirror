@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["HighlightTag"],"fn":["highlight_style","language","language_fn"],"struct":["HighlightStyle","HighlightStyleFacet","SyntaxField","Token"],"trait":["SyntaxProvider"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["FilterResult"],"fn":["read_only","tab_size","transaction_extender","transaction_filter"],"struct":["AtomicRanges","ReadOnly","TabSize","TransactionExtender","TransactionFilter"],"type":["TransactionExtenderFn","TransactionFilterFn"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["bracket_matching","close_brackets","find_matching_bracket"],"struct":["BracketMatch"]};

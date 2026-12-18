@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["AddToHistory","Annotation","StateEffect","Transaction","TransactionSpec","UserEvent"]};

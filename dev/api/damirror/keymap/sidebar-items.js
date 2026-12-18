@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["keymap"],"struct":["KeyBinding","KeyPattern","KeymapFacet"],"type":["CommandFn"]};

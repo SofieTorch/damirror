@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["Compartment","Extension","ReconfigureAll"],"trait":["IntoExtension"]};

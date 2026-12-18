@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["history","history_keymap","history_with_config","redo","redo_spec","undo","undo_spec"],"struct":["HistoryConfig","HistoryField","HistoryState"]};

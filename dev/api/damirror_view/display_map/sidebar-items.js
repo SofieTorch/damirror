@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["LinePiece"],"fn":["collect_inline_decorations","skip_atomic_ranges"],"struct":["AttachedBlockWidget","BlockPlan","BlockReplacement","InlineDeco","LineProjection"]};
