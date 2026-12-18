@@ -1,0 +1,16 @@
+[package]
+name = "damirror-lint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Inline diagnostics, wavy squiggles, hover tooltips, quick fixes, severity gutter, and diagnostics panel for damirror"
+
+[dependencies]
+damirror-state.workspace = true
+damirror-view.workspace = true
+gpui.workspace = true

@@ -68,9 +68,9 @@ This roadmap uses thin vertical slices so we reach a real, typable GPUI editor q
 ---
 
 ## Phase 5: Ecosystem & Polish — In Progress
-- [x] `damirror` facade crate with feature flags (`commands`, `autocomplete`, `search`, `language`, default enabled) and `basic_setup()` preset.
-- [x] Multi-cursor polish (`ClickAddsSelectionFacet` / `Alt+Click` opt-in, `Escape` collapse in `damirror-commands`, `Mod+D` Select Next Occurrence in `damirror-search`).
-- [x] Official plugin crates: `damirror-autocomplete` (`CompletionSourceFacet`, floating `TooltipFacet` dropdown, `Up`/`Down`/`Enter`/`Tab`/`Esc`), `damirror-search` (Find & Replace bar dogfooding single-line `EditorView`s, match highlights, `Replace All`, `Mod+D`), and `damirror-language` (parser-agnostic syntax highlighting + built-in Rust/Typst tokenizers, `bracket_matching()`, `close_brackets()`, and clickable `code_folding()`).
+- [x] `damirror` facade crate with feature flags (`commands`, `autocomplete`, `search`, `language`, `lint`, default enabled) and `basic_setup()` preset.
+- [x] Multi-cursor polish (`ClickAddsSelectionFacet` / `Alt+Click` opt-in, `Escape` collapse in `damirror-commands`, `Mod+D` Select Next Occurrence in `damirror-search`) + pointer-hover tooltips (`HoverTooltipFacet` / `hover_tooltip()`).
+- [x] Official plugin crates: `damirror-autocomplete`, `damirror-search`, `damirror-language` (syntax highlighting, bracket matching, auto-closing brackets, clickable code folding), and `damirror-lint` (wavy squiggles, hover diagnostic cards with quick-fix actions, clickable severity gutter, `F8` navigation, docked Diagnostics Panel).
 - [x] Zero-warning `cargo doc --workspace --no-deps` API docs + Astro + Starlight documentation website ([`website/`](../website/)) with live GPUI WebAssembly homepage demo ([`website/demo-wasm/`](../website/demo-wasm/)).
 - [ ] Optional `tree-sitter` / `typst-syntax` grammar adapters on top of `damirror_language::SyntaxProvider`.
 - [ ] Per-line `LaidOutLine` cache & `Widget::eq_key` entity caching inside `EditorElement::prepaint`.

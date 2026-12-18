@@ -1002,6 +1002,7 @@ dependencies = [
  "damirror-autocomplete",
  "damirror-commands",
  "damirror-language",
+ "damirror-lint",
  "damirror-search",
  "damirror-state",
  "damirror-view",
@@ -1029,6 +1030,15 @@ dependencies = [
 
 [[package]]
 name = "damirror-language"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "damirror-state",
+ "damirror-view",
+ "gpui",
+]
+
+[[package]]
+name = "damirror-lint"
 version = "0.1.0-alpha.1"
 dependencies = [
  "damirror-state",

@@ -23,7 +23,7 @@ use crate::layout::{
     GutterHit, InteractiveRegion, LaidOutLine, LayoutSnapshot, RichSegment, VisibleLine,
     collect_line_decorations, shape_line_auto,
 };
-use crate::overlay::TooltipFacet;
+use crate::overlay::{HoverTooltipFacet, TooltipFacet, TooltipSpec};
 use crate::plugin::Viewport;
 use crate::theme::{LineWrapping, ThemeFacet};
 use crate::view::EditorView;
@@ -105,6 +105,7 @@ impl Element for EditorElement {
             marked_range,
             mut scroll_y,
             was_scrolling_into_view,
+            hover_pos,
         ) = self.view.update(cx, |view, _cx| {
             let theme = view.state.facet::<ThemeFacet>();
             if view.height_map.len() != view.state.doc().len_lines().max(1) {
@@ -124,6 +125,7 @@ impl Element for EditorElement {
                 view.marked_range.clone(),
                 view.scroll_y,
                 was_pending,
+                view.hover_pos,
             )
         });
 
@@ -468,10 +470,19 @@ impl Element for EditorElement {
             visible_lines,
         );
 
-        // Prepare floating tooltips anchored to document byte offsets (`TooltipFacet`).
+        // Prepare floating tooltips anchored to document byte offsets (`TooltipFacet` + `HoverTooltipFacet`).
         let mut tooltips: Vec<AnyElement> = Vec::new();
         let tooltip_specs = state.facet::<TooltipFacet>();
-        for tip in tooltip_specs.iter() {
+        let mut all_tooltips: Vec<TooltipSpec> = tooltip_specs.iter().cloned().collect();
+        if let Some(hpos) = hover_pos {
+            let hover_sources = state.facet::<HoverTooltipFacet>();
+            for src in hover_sources.iter() {
+                if let Some(spec) = src(&state, hpos) {
+                    all_tooltips.push(spec);
+                }
+            }
+        }
+        for tip in &all_tooltips {
             if let Some(anchor) =
                 snapshot.caret_bounds_for_offset(tip.pos, Affinity::Downstream, doc, px(2.0))
             {

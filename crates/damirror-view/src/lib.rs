@@ -34,7 +34,8 @@ pub use layout::{
     VisualRow,
 };
 pub use overlay::{
-    Panel, PanelFacet, PanelPosition, TooltipBuilder, TooltipFacet, TooltipSpec, panel, tooltip,
+    HoverTooltipFacet, HoverTooltipSource, Panel, PanelFacet, PanelPosition, TooltipBuilder,
+    TooltipFacet, TooltipSpec, hover_tooltip, panel, tooltip,
 };
 pub use plugin::{
     ViewPlugin, Viewport, highlight_active_line, highlight_active_line_color, view_plugin,

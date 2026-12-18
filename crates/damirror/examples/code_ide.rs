@@ -1,6 +1,6 @@
-//! `damirror-language` Code IDE Showcase
+//! `damirror-language` & `damirror-lint` Code IDE Showcase
 //!
-//! Demonstrates all four official plugin crates working together on top of `damirror`:
+//! Demonstrates all five official plugin crates working together on top of `damirror`:
 //! - `damirror-commands`: `basic_setup()` (editing, navigation, coalescing Undo/Redo)
 //! - `damirror-language`:
 //!   - Live-swappable `rust_language()` / `typst_language()` syntax highlighting via `Compartment`
@@ -8,14 +8,18 @@
 //!   - `bracket_matching()` highlighting matched `()` / `[]` / `{}` pairs (and red unmatched brackets)
 //!   - `close_brackets()` auto-closing delimiters, skipping over closers, and paired Backspace
 //!   - `code_folding()` clickable `▾`/`▸` gutter chevrons, clickable `⋯ N lines` fold pills, and `Mod+Shift+[` / `]`
+//! - `damirror-lint`:
+//!   - Live wavy squiggles, hover diagnostic cards with 1-click Quick Fixes, clickable severity gutter,
+//!     `F8` / `Shift+F8` navigation, and docked bottom Diagnostics Panel (`Mod+Shift+M`)
 //! - `damirror-autocomplete`: keyword & snippet autocomplete (`Ctrl+Space` or typing identifiers)
 //! - `damirror-search`: docked Find & Replace bar (`Mod+F`) and multi-cursor Select Next (`Mod+D`)
 
 use damirror::{
-    Compartment, CompletionKind, CompletionOption, CompletionResult, Editor, EditorEvent,
-    EditorState, EditorTheme, EditorView, FoldAll, FoldField, OpenSearch, ThemeOverride,
-    TransactionSpec, UnfoldAll, autocomplete_ext, basic_setup, bracket_matching, close_brackets,
-    code_folding, completion_source_fn, rust_language, search_ext, theme_override, typst_language,
+    Compartment, CompletionKind, CompletionOption, CompletionResult, Diagnostic, DiagnosticAction,
+    Editor, EditorEvent, EditorState, EditorTheme, EditorView, FoldAll, FoldField, LintField,
+    OpenSearch, Text, ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, autocomplete_ext,
+    basic_setup, bracket_matching, close_brackets, code_folding, completion_source_fn, lint_ext,
+    linter_fn, rust_language, search_ext, theme_override, typst_language,
 };
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -35,6 +39,7 @@ const RUST_SAMPLE: &str = r#"//! damirror-language IDE Demo — Rust Mode
 //!  • Click the `⋯ N lines` pill (or `▸` in the gutter) to expand
 //!  • Place your cursor next to any `(`, `[`, or `{` to highlight its partner
 //!  • Type `(`, `[`, `{`, or `"` to auto-close — Backspace deletes empty pairs
+//!  • Hover wavy squiggles for Quick-Fix cards, or press Mod+Shift+M / F8 for Diagnostics
 //!  • Press Mod+F to search/replace, Mod+D for multi-cursor, Ctrl+Space for completions
 
 use std::collections::HashMap;
@@ -49,6 +54,7 @@ pub struct TokenMetrics {
 
 impl TokenMetrics {
     pub fn summarize(source: &str) -> Self {
+        // TODO: add parallel tokenizer benchmark
         let mut counts = HashMap::new();
         for line in source.lines() {
             if line.trim_start().starts_with("//") {
@@ -66,9 +72,10 @@ impl TokenMetrics {
     }
 
     pub fn format_badge(&self) -> String {
+        let first_word = "tokens".split_whitespace().next().unwrap();
         format!(
-            "tokens={} keywords={} comments={}",
-            self.total_tokens, self.keywords, self.comments
+            "{}={} keywords={} comments={}",
+            first_word, self.total_tokens, self.keywords, self.comments
         )
     }
 }
@@ -105,6 +112,52 @@ pub fn custom_plugin() -> &'static str {
 }
 ```
 "##;
+
+fn demo_linter(doc: &Text) -> Vec<Diagnostic> {
+    let src = doc.to_string();
+    let mut diags = Vec::new();
+
+    let mut pos = 0;
+    while let Some(rel) = src[pos..].find(".unwrap()") {
+        let from = pos + rel;
+        let to = from + ".unwrap()".len();
+        diags.push(
+            Diagnostic::warning(from..to, "Avoid `.unwrap()` — prefer `.expect(...)` or `?`")
+                .with_source("clippy")
+                .with_action(DiagnosticAction::replace(
+                    "Replace with .expect(\"non-empty\")",
+                    ".expect(\"non-empty\")",
+                )),
+        );
+        pos = to;
+    }
+
+    let mut pos = 0;
+    while let Some(rel) = src[pos..].find("TODO") {
+        let from = pos + rel;
+        let to = from + "TODO".len();
+        diags.push(
+            Diagnostic::info(from..to, "Unresolved TODO comment")
+                .with_source("lint")
+                .with_action(DiagnosticAction::replace("Mark DONE", "DONE")),
+        );
+        pos = to;
+    }
+
+    let mut pos = 0;
+    while let Some(rel) = src[pos..].find("todo!()") {
+        let from = pos + rel;
+        let to = from + "todo!()".len();
+        diags.push(
+            Diagnostic::error(from..to, "Unimplemented `todo!()` will panic at runtime")
+                .with_source("rustc")
+                .with_action(DiagnosticAction::replace("Replace with ()", "()")),
+        );
+        pos = to;
+    }
+
+    diags
+}
 
 fn code_completions() -> damirror::Extension {
     let items: &'static [(&'static str, &'static str, &'static str, CompletionKind)] = &[
@@ -227,6 +280,8 @@ impl CodeIdeApp {
                 bracket_matching(),
                 close_brackets(),
                 code_folding(),
+                lint_ext(),
+                linter_fn(demo_linter),
                 autocomplete_ext(),
                 code_completions(),
                 search_ext(),
@@ -336,6 +391,7 @@ impl Render for CodeIdeApp {
         let line_idx = doc.line_of_byte(main.head);
         let col = main.head - doc.line_info(line_idx).from + 1;
         let fold_count = state.field::<FoldField>().spans().len();
+        let lint_counts = state.field::<LintField>().counts();
         let tokens_count = state
             .try_field::<damirror::SyntaxField>()
             .map(|t| t.len())
@@ -471,6 +527,28 @@ impl Render for CodeIdeApp {
                                             this.editor.update(cx, |ed, cx| {
                                                 let _ = ed.dispatch(
                                                     TransactionSpec::new()
+                                                        .effect(ToggleLintPanel),
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    )
+                                    .child(format!("Diagnostics ({})", lint_counts.total())),
+                            )
+                            .child(
+                                div()
+                                    .px(px(9.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(pill_bg)
+                                    .text_size(px(12.0))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _window, cx| {
+                                            this.editor.update(cx, |ed, cx| {
+                                                let _ = ed.dispatch(
+                                                    TransactionSpec::new()
                                                         .effect(OpenSearch(None)),
                                                     cx,
                                                 );
@@ -513,14 +591,15 @@ impl Render for CodeIdeApp {
                     .text_size(px(11.5))
                     .text_color(muted)
                     .child(format!(
-                        "Ln {}, Col {}  •  {} lines  •  {} tokens  •  {} folded",
+                        "Ln {}, Col {}  •  {} lines  •  {} tokens  •  {} folded  •  {} diagnostics",
                         line_idx + 1,
                         col,
                         doc.len_lines(),
                         tokens_count,
-                        fold_count
+                        fold_count,
+                        lint_counts.total()
                     ))
-                    .child("Mod+Shift+[/] Fold  •  Mod+F Search  •  Mod+D Next Match  •  Ctrl+Space Complete"),
+                    .child("Mod+Shift+M Diagnostics  •  F8 Next Issue  •  Mod+Shift+[/] Fold  •  Mod+F Search"),
             )
     }
 }

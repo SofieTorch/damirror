@@ -34,6 +34,13 @@ Parser-agnostic language intelligence (`@codemirror/language` counterpart), 100%
 - `bracket_matching()` (`ViewPlugin` highlighting matched `()`/`[]`/`{}` pairs and red unmatched brackets) and `close_brackets()` (`TransactionExtender` for auto-close, closer skip-over, and paired Backspace).
 - `code_folding()` (`FoldServiceFacet`, `FoldField`, clickable `▾`/`▸` `fold_gutter()`, clickable `⋯ N lines` fold pills via `Decoration::replace_block`, `AtomicRanges` cursor skipping, and `fold_keymap()`).
 
+## `damirror-lint`
+
+Diagnostics, squiggles, hover cards, quick fixes, and docked problem list (`@codemirror/lint` counterpart):
+- `Diagnostic`, `Severity` (`Error`, `Warning`, `Info`, `Hint`), and clickable `DiagnosticAction` quick fixes (`DiagnosticAction::replace`, `DiagnosticAction::delete`, or custom transaction builders).
+- Dual pull & push architecture: synchronous `LintSource` / `linter_fn(...)` plus external/async `SetDiagnostics` (automatically mapped across edits via `ChangeDesc`, ideal for LSP / `rust-analyzer`).
+- Viewport-sliced wavy squiggles (`lint_decorations()`), pointer-hover tooltip cards (`lint_tooltip()` via `HoverTooltipFacet`), clickable severity gutter (`lint_gutter()`), docked bottom Diagnostics Panel (`Mod-Shift-m`), and `F8` / `Shift-F8` navigation.
+
 ## Writing Your Own Third-Party Plugin Crate
 
 1. **Pure state / parser plugins:** Depend only on `damirror-state` (zero GPUI compile time, lightning-fast headless tests).

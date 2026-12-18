@@ -19,7 +19,7 @@ Supports both code editing (syntax highlighting, gutters, keymaps, coalescing un
 | :--- | :--- |
 | [`crates/damirror-state`](crates/damirror-state) | Headless document (`ropey`), `ChangeSet`, `EditorSelection`, `RangeSet`, `StateField`, `Facet`, `StateEffect`, `Compartment`, `Extension` (zero GPUI deps) |
 | [`crates/damirror-view`](crates/damirror-view) | GPUI `EditorView` entity, `Editor` styled wrapper, `HeightMap`, `VisualRow` cursor engine, `LaidOutLine` (`Uniform` + `Rich`), `LineProjection`, `BlockPlan`, `ViewPlugin`, `GutterFacet`, `PanelFacet`, `TooltipFacet`, `KeymapFacet`, `ClickAddsSelectionFacet`, IME |
-| [`crates/damirror`](crates/damirror) | Facade crate re-exporting core + feature-gated official plugins (`commands`, `autocomplete`, `search`, `language` on by default) + `basic_setup()` |
+| [`crates/damirror`](crates/damirror) | Facade crate re-exporting core + feature-gated official plugins (`commands`, `autocomplete`, `search`, `language`, `lint` on by default) + `basic_setup()` |
 
 ### Official Plugins (`plugins/`)
 | Plugin Crate | Purpose |
@@ -28,6 +28,7 @@ Supports both code editing (syntax highlighting, gutters, keymaps, coalescing un
 | [`plugins/damirror-autocomplete`](plugins/damirror-autocomplete) | Pluggable completion & slash-command engine (`CompletionSourceFacet`, `CompletionField`, floating `TooltipFacet` menu, `Up`/`Down`/`Enter`/`Tab`/`Esc`) |
 | [`plugins/damirror-search`](plugins/damirror-search) | Find & Replace bar (dogfooding single-line `EditorView`s), match highlights, `Replace All`, and multi-cursor `Mod+D` Select Next Occurrence |
 | [`plugins/damirror-language`](plugins/damirror-language) | Parser-agnostic syntax highlighting (`HighlightTag`, `HighlightStyle`, `SyntaxProvider`, built-in Rust & Typst tokenizers), `bracket_matching()`, `close_brackets()`, and clickable `code_folding()` |
+| [`plugins/damirror-lint`](plugins/damirror-lint) | Inline diagnostics (`Severity`, `Diagnostic`, `DiagnosticAction` quick fixes), wavy squiggles, hover tooltip cards, clickable severity gutter, `F8` navigation, and docked Diagnostics Panel (`Mod+Shift+M`) |
 
 ---
 
@@ -48,7 +49,7 @@ Supports both code editing (syntax highlighting, gutters, keymaps, coalescing un
 # Obsidian-like Typst live preview, mixed font sizes, checkboxes, flashcards, panel & `/` slash menu
 cargo run -p damirror --example typst_studio
 
-# Code IDE demo: Rust & Typst syntax highlighting, bracket matching, auto-closing brackets, clickable code folding, search & completions
+# Code IDE demo: Rust & Typst syntax highlighting, bracket matching, auto-closing brackets, clickable code folding, live linting/quick-fixes, search & completions
 cargo run -p damirror --example code_ide
 
 # Minimal Phase 3 plugin demo (compartments for gutter, fonts, dark/light, Undo/Redo, Mod+B bold)
@@ -61,7 +62,7 @@ cargo run -p damirror --example basic
 cargo test
 
 # Fast pure-Rust & view unit/property tests only (no GPU window needed)
-cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language
+cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
 
 # Multi-font CoreText cursor/wrap/Rich-layout stress tests (headless GPUI)
 cargo test -p damirror --test cursor_navigation
@@ -94,7 +95,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --open
 # Dry-run workspace packaging
 cargo publish --workspace --dry-run
 
-# Authenticate once, then publish all 7 crates in dependency order
+# Authenticate once, then publish all 8 crates in dependency order
 cargo login
 cargo publish --workspace
 

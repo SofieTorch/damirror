@@ -8,6 +8,7 @@ members = [
     "plugins/damirror-autocomplete",
     "plugins/damirror-search",
     "plugins/damirror-language",
+    "plugins/damirror-lint",
 ]
 exclude = ["website/demo-wasm"]
 
@@ -28,6 +29,7 @@ damirror-commands = { version = "0.1.0-alpha.1", path = "plugins/damirror-comman
 damirror-autocomplete = { version = "0.1.0-alpha.1", path = "plugins/damirror-autocomplete" }
 damirror-search = { version = "0.1.0-alpha.1", path = "plugins/damirror-search" }
 damirror-language = { version = "0.1.0-alpha.1", path = "plugins/damirror-language" }
+damirror-lint = { version = "0.1.0-alpha.1", path = "plugins/damirror-lint" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 ropey = "1.6"

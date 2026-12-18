@@ -24,7 +24,7 @@ gpui = "0.3.0"
 
 ### Feature Flags
 
-By default, `damirror` enables `commands`, `autocomplete`, `search`, and `language`:
+By default, `damirror` enables `commands`, `autocomplete`, `search`, `language`, and `lint`:
 
 | Feature | Default | Crate Included | What It Provides |
 | :--- | :---: | :--- | :--- |
@@ -32,6 +32,7 @@ By default, `damirror` enables `commands`, `autocomplete`, `search`, and `langua
 | `autocomplete` | Yes | `damirror-autocomplete` | `CompletionSourceFacet`, `CompletionField`, floating dropdown + `Up`/`Down`/`Enter`/`Tab`/`Esc` |
 | `search` | Yes | `damirror-search` | Find & Replace bar (`Mod-f`), match highlights, `Replace All`, multi-cursor `Mod-d` |
 | `language` | Yes | `damirror-language` | Syntax highlighting (`rust_language`, `typst_language`, `SyntaxProvider`), `bracket_matching()`, `close_brackets()`, clickable `code_folding()` |
+| `lint` | Yes | `damirror-lint` | Wavy diagnostic squiggles, hover cards with quick fixes, severity gutter, `F8` navigation, docked Diagnostics Panel (`Mod-Shift-m`) |
 
 If you want the **bare editor engine** with zero default keybindings or plugins (just like `@codemirror/state` + `@codemirror/view` alone):
 

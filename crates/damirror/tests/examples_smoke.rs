@@ -9,9 +9,10 @@
 //! toggles, floating `/` slash-command tooltips, and multi-byte UTF-8 editing.
 
 use damirror::{
-    CloseSearch, CompletionField, FoldField, HighlightTag, MoveCompletionSelection, OpenSearch,
-    SearchField, SyntaxField, ToggleFoldAtLine, TooltipFacet, TransactionSpec, UserEvent,
-    accept_completion_spec, select_next_occurrence_spec, view::layout::LaidOutLine,
+    CloseSearch, CompletionField, FoldField, HighlightTag, LintField, MoveCompletionSelection,
+    OpenSearch, PanelFacet, SearchField, SyntaxField, ToggleFoldAtLine, ToggleLintPanel,
+    TooltipFacet, TransactionSpec, UserEvent, accept_completion_spec, select_next_occurrence_spec,
+    view::layout::LaidOutLine,
 };
 use gpui::{AnyWindowHandle, App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -378,11 +379,16 @@ fn main() {
                         .layout_snapshot()
                         .expect("CodeIdeApp must populate LayoutSnapshot on first frame");
                     assert!(!snap.visible_lines.is_empty());
-                    // Both line-numbers gutter (index 0) and fold gutter (index 1) must have hit targets.
+                    // Line-numbers (0), fold (1), and lint severity (2) gutters must all have hit targets.
                     assert!(
                         snap.gutter_hits.iter().any(|h| h.gutter_index == 0)
-                            && snap.gutter_hits.iter().any(|h| h.gutter_index == 1),
-                        "CodeIdeApp must populate gutter_hits for both line-numbers and fold gutters"
+                            && snap.gutter_hits.iter().any(|h| h.gutter_index == 1)
+                            && snap.gutter_hits.iter().any(|h| h.gutter_index == 2),
+                        "CodeIdeApp must populate gutter_hits for line-numbers, fold, and lint gutters"
+                    );
+                    assert!(
+                        ed.state().field::<LintField>().counts().total() >= 2,
+                        "demo_linter must flag TODO and .unwrap() diagnostics on initial boot"
                     );
                     let tokens = ed.state().field::<SyntaxField>();
                     assert!(
@@ -429,6 +435,55 @@ fn main() {
                     app.switch_language(code_ide_example::DemoLanguage::Typst, window, cx);
                 })
                 .expect("code_ide folded frame + switch to Typst");
+            draw_frame(ide_win.into(), cx);
+
+            // Hover over a diagnostic on Rust mode, open the bottom Diagnostics Panel, and apply a Quick Fix!
+            ide_win
+                .update(cx, |app, window, cx| {
+                    app.switch_language(code_ide_example::DemoLanguage::Rust, window, cx);
+                    app.editor.update(cx, |ed, cx| {
+                        let first_diag_pos = ed.state().field::<LintField>().diagnostics()[0]
+                            .range
+                            .start;
+                        ed.set_hover_pos(Some(first_diag_pos), cx);
+                        let _ = ed.dispatch(
+                            TransactionSpec::new().effect(ToggleLintPanel),
+                            cx,
+                        );
+                    });
+                })
+                .expect("code_ide hover diagnostic + open lint panel");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    let ed = app.editor.read(cx);
+                    assert!(ed.state().field::<LintField>().panel_open);
+                    assert_eq!(ed.state().facet::<PanelFacet>().len(), 1);
+                    let snap = ed.layout_snapshot().unwrap();
+                    assert!(
+                        !snap.interactive_regions.is_empty(),
+                        "Hovering a diagnostic must render the floating lint hover tooltip in interactive_regions"
+                    );
+                    let before_count = ed.state().field::<LintField>().counts().total();
+                    let diag = ed.state().field::<LintField>().diagnostics()[0].clone();
+                    let fix_spec = (diag.actions[0].apply)(ed.state(), diag.range.clone())
+                        .expect("diagnostic quick-fix spec");
+                    app.editor.update(cx, |ed, cx| {
+                        let _ = ed.dispatch(fix_spec, cx);
+                        let _ = ed.dispatch(
+                            TransactionSpec::new().effect(ToggleLintPanel),
+                            cx,
+                        );
+                    });
+                    assert_eq!(
+                        app.editor.read(cx).state().field::<LintField>().counts().total(),
+                        before_count - 1,
+                        "Applying quick fix must resolve that diagnostic"
+                    );
+                    app.switch_language(code_ide_example::DemoLanguage::Typst, window, cx);
+                })
+                .expect("code_ide lint hover tooltip + panel + quick fix verified");
             draw_frame(ide_win.into(), cx);
 
             ide_win

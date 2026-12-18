@@ -22,7 +22,7 @@ use crate::element::EditorElement;
 use crate::gutter::GutterFacet;
 use crate::keymap::KeymapFacet;
 use crate::layout::{HeightMap, LayoutSnapshot};
-use crate::overlay::{Panel, PanelFacet, PanelPosition};
+use crate::overlay::{HoverTooltipFacet, Panel, PanelFacet, PanelPosition};
 use crate::plugin::{ViewPlugin, ViewPluginSpec, Viewport};
 use crate::theme::ThemeFacet;
 use damirror_state::RangeSet;
@@ -143,6 +143,7 @@ pub struct EditorView {
     pub(crate) caret_visible: bool,
     pub(crate) blink_epoch: u64,
     pub(crate) pending_scroll_into_view: bool,
+    pub(crate) hover_pos: Option<usize>,
     pub(crate) viewport: Viewport,
     plugins: Vec<(u64, Box<dyn ViewPlugin>)>,
     _subscriptions: Vec<Subscription>,
@@ -186,6 +187,7 @@ impl EditorView {
             caret_visible: true,
             blink_epoch: 0,
             pending_scroll_into_view: false,
+            hover_pos: None,
             viewport: Viewport::default(),
             plugins,
             _subscriptions: vec![on_focus, on_blur],
@@ -249,6 +251,21 @@ impl EditorView {
     #[inline]
     pub fn layout_snapshot(&self) -> Option<&LayoutSnapshot> {
         self.layout_snapshot.as_ref()
+    }
+
+    /// Returns the document byte offset currently hovered by the pointer, if any.
+    #[inline]
+    pub fn hover_pos(&self) -> Option<usize> {
+        self.hover_pos
+    }
+
+    /// Sets (or clears) the hovered document byte offset for [`HoverTooltipFacet`] providers.
+    pub fn set_hover_pos(&mut self, pos: Option<usize>, cx: &mut Context<Self>) {
+        let clamped = pos.map(|p| self.state.doc().floor_char_boundary(p));
+        if self.hover_pos != clamped {
+            self.hover_pos = clamped;
+            cx.notify();
+        }
     }
 
     /// Computes a [`TransactionSpec`] moving every cursor vertically by `row_steps` visual rows.
@@ -337,6 +354,7 @@ impl EditorView {
                 .reset(next_state.doc().len_lines(), theme.line_height);
             self.doc_version = self.doc_version.wrapping_add(1);
         } else if tr.doc_changed() {
+            self.hover_pos = None;
             let theme = next_state.facet::<ThemeFacet>();
             self.height_map.apply_changes(
                 start_state.doc(),
@@ -655,6 +673,27 @@ impl EditorView {
     ) {
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag_state = None;
+            if !self.state.facet::<HoverTooltipFacet>().is_empty()
+                && let Some(snapshot) = self.layout_snapshot.clone()
+            {
+                if snapshot.is_point_in_interactive_region(event.position) {
+                    // Preserve active hover tooltip while the pointer moves inside it
+                    // (e.g., to click a quick-fix action button).
+                    return;
+                }
+                let next_hover = if snapshot.bounds.contains(&event.position)
+                    && snapshot.gutter_hit_at(event.position).is_none()
+                {
+                    let hit = snapshot.hit_test_point(event.position, self.state.doc());
+                    Some(hit.doc_offset)
+                } else {
+                    None
+                };
+                if next_hover != self.hover_pos {
+                    self.hover_pos = next_hover;
+                    cx.notify();
+                }
+            }
             return;
         }
         let Some(drag) = self.drag_state.clone() else {
@@ -743,6 +782,7 @@ impl EditorView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_pos = None;
         let theme = self.state.facet::<ThemeFacet>();
         let delta_y = match event.delta {
             ScrollDelta::Pixels(p) => -p.y,
