@@ -4,7 +4,7 @@ use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 use crate::extension::Extension;
-use crate::field::StateField;
+use crate::field::{FieldId, StateField};
 
 /// Precedence tier controlling the order in which inputs are passed to [`Facet::combine`].
 ///
@@ -84,7 +84,7 @@ pub(crate) type FacetExtractFn = Arc<dyn Fn(&dyn Any) -> Vec<ErasedValue> + Send
 #[derive(Clone)]
 pub(crate) struct ErasedFacetProvider {
     pub facet_id: TypeId,
-    pub field_id: TypeId,
+    pub field_id: FieldId,
     pub combine: CombineFn,
     pub extract: FacetExtractFn,
 }
@@ -101,7 +101,7 @@ pub fn facet_from_field<F: StateField, Target: Facet>(
 ) -> Extension {
     Extension::from_facet_provider(ErasedFacetProvider {
         facet_id: TypeId::of::<Target>(),
-        field_id: TypeId::of::<F>(),
+        field_id: FieldId::Typed(TypeId::of::<F>()),
         combine: combine_erased::<Target>,
         extract: Arc::new(move |raw| {
             let val = raw
@@ -118,7 +118,7 @@ pub fn facet_from_field_many<F: StateField, Target: Facet>(
 ) -> Extension {
     Extension::from_facet_provider(ErasedFacetProvider {
         facet_id: TypeId::of::<Target>(),
-        field_id: TypeId::of::<F>(),
+        field_id: FieldId::Typed(TypeId::of::<F>()),
         combine: combine_erased::<Target>,
         extract: Arc::new(move |raw| {
             let val = raw

@@ -11,8 +11,8 @@ use damirror_view::{
 };
 use gpui::{
     AnyElement, App, Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, SharedString, Styled, UnderlineStyle, Window,
-    div, px, rgb, rgba,
+    IntoElement, MouseButton, ParentElement, Pixels, Styled, UnderlineStyle, Window, div, px, rgb,
+    rgba,
 };
 
 use crate::diagnostic::{Diagnostic, Severity};
@@ -282,11 +282,11 @@ impl Gutter for LintGutter {
         let sev = lint_state.max_severity_in(line_info.from..line_info.to)?;
         let is_dark = theme.background.l < 0.5;
         let (color, _) = severity_colors(sev, is_dark);
-        Some(GutterMarker {
-            text: SharedString::from(sev.icon()),
-            color: Some(color),
-            font_weight: Some(FontWeight::BOLD),
-        })
+        Some(
+            GutterMarker::text(sev.icon())
+                .with_color(color)
+                .with_font_weight(FontWeight::BOLD),
+        )
     }
 
     fn on_click(

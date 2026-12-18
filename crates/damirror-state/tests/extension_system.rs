@@ -460,6 +460,182 @@ fn transaction_filter_rewrite_and_extender_autoclose() {
 }
 
 #[test]
+fn transaction_filters_chain_and_never_bypass_read_only() {
+    // Filter 1 rewrites "foo" -> "bar"; Filter 2 uppercases any replaced/incoming text;
+    // Filter 3 rejects if the resulting doc contains "FORBIDDEN".
+    let rewrite_foo = transaction_filter(|tr| {
+        if !tr.doc_changed() {
+            return FilterResult::Allow;
+        }
+        let mut specs = Vec::new();
+        let mut changed = false;
+        tr.changes().iter_changes(|from_a, to_a, _, _, ins| {
+            if ins.contains("foo") {
+                changed = true;
+            }
+            specs.push(damirror_state::ChangeSpec::replace(
+                from_a..to_a,
+                ins.replace("foo", "bar"),
+            ));
+        });
+        if changed {
+            FilterResult::Replace(TransactionSpec::new().changes(specs))
+        } else {
+            FilterResult::Allow
+        }
+    });
+
+    let uppercase_all = transaction_filter(|tr| {
+        if !tr.doc_changed() {
+            return FilterResult::Allow;
+        }
+        let mut specs = Vec::new();
+        let mut changed = false;
+        tr.changes().iter_changes(|from_a, to_a, _, _, ins| {
+            let up = ins.to_ascii_uppercase();
+            if up != ins {
+                changed = true;
+            }
+            specs.push(damirror_state::ChangeSpec::replace(from_a..to_a, up));
+        });
+        if changed {
+            FilterResult::Replace(TransactionSpec::new().changes(specs))
+        } else {
+            FilterResult::Allow
+        }
+    });
+
+    let block_forbidden = transaction_filter(|tr| {
+        if tr.new_doc().to_string().contains("FORBIDDEN") {
+            FilterResult::Reject
+        } else {
+            FilterResult::Allow
+        }
+    });
+
+    let state = EditorState::create("", (rewrite_foo.clone(), uppercase_all, block_forbidden));
+
+    // Filter 1 ("foo" -> "bar") chains into Filter 2 ("bar" -> "BAR") and passes Filter 3.
+    let s1 = state
+        .update(TransactionSpec::new().insert(0, "foo"))
+        .unwrap()
+        .into_state();
+    assert_eq!(s1.doc().to_string(), "BAR");
+
+    // Filter 1 ("foo" -> "bar") chains into Filter 2 ("forbidden" -> "FORBIDDEN"), then Filter 3 rejects!
+    let s2 = state
+        .update(TransactionSpec::new().insert(0, "foo forbidden"))
+        .unwrap()
+        .into_state();
+    assert_eq!(s2.doc().to_string(), "");
+
+    // Read-only MUST block edits even when a higher-precedence filter returns `Replace`
+    // and even when a TransactionExtender tries to mutate the document!
+    let mutating_extender = transaction_extender(|tr| {
+        if !tr.doc_changed() {
+            Some(TransactionSpec::new().insert(0, "injected"))
+        } else {
+            None
+        }
+    });
+    let ro_state = EditorState::create(
+        "locked",
+        (
+            rewrite_foo.with_precedence(Precedence::High),
+            read_only(true),
+            mutating_extender,
+        ),
+    );
+
+    let after_replace_attempt = ro_state
+        .update(TransactionSpec::new().insert(0, "foo"))
+        .unwrap()
+        .into_state();
+    assert_eq!(after_replace_attempt.doc().to_string(), "locked");
+
+    // Even a selection-only tx where an extender tries to inject text must not mutate a read-only doc.
+    let after_extender_attempt = ro_state
+        .update(TransactionSpec::new().cursor(3))
+        .unwrap()
+        .into_state();
+    assert_eq!(after_extender_attempt.doc().to_string(), "locked");
+
+    // Programmatic `filter(false)` can still update a read-only buffer (matching CodeMirror 6).
+    let after_programmatic = ro_state
+        .update(TransactionSpec::new().replace(0..6, "synced").filter(false))
+        .unwrap()
+        .into_state();
+    assert_eq!(after_programmatic.doc().to_string(), "synced");
+}
+
+#[test]
+fn multi_instance_state_field_keys_coexist_depend_and_provide_facets() {
+    use damirror_state::StateFieldKey;
+
+    struct ScoreFacet;
+    impl Facet for ScoreFacet {
+        type Input = usize;
+        type Output = usize;
+        fn combine(inputs: &[&usize]) -> usize {
+            inputs.iter().copied().copied().sum()
+        }
+    }
+
+    // Two completely independent state fields storing the EXACT SAME Rust type (`usize`).
+    let key_a: StateFieldKey<usize> = StateFieldKey::new();
+    let key_b: StateFieldKey<usize> = StateFieldKey::new();
+    let key_sum: StateFieldKey<usize> = StateFieldKey::new();
+
+    // Register `key_sum` BEFORE `key_a` and `key_b` to verify topological sorting!
+    let state = EditorState::create(
+        "hi",
+        (
+            key_sum
+                .define(
+                    move |st| *st.field_by_key(key_a) + *st.field_by_key(key_b),
+                    move |_prev, tr| {
+                        *tr.new_field_by_key(key_a).unwrap() + *tr.new_field_by_key(key_b).unwrap()
+                    },
+                )
+                .depends_on_key(key_a)
+                .depends_on_key(key_b),
+            key_a
+                .define(
+                    |st| st.doc().len_bytes(),
+                    |prev, tr| if tr.doc_changed() { prev + 10 } else { prev },
+                )
+                .provide::<ScoreFacet>(|v| *v),
+            key_b
+                .define(
+                    |_| 100usize,
+                    |prev, tr| {
+                        if tr.selection_changed() {
+                            prev + 1
+                        } else {
+                            prev
+                        }
+                    },
+                )
+                .provide::<ScoreFacet>(|v| *v),
+        ),
+    );
+
+    assert_eq!(*state.field_by_key(key_a), 2);
+    assert_eq!(*state.field_by_key(key_b), 100);
+    assert_eq!(*state.field_by_key(key_sum), 102);
+    assert_eq!(*state.facet::<ScoreFacet>(), 102);
+
+    let next = state
+        .update(TransactionSpec::new().insert(2, "!").cursor(3))
+        .unwrap()
+        .into_state();
+    assert_eq!(*next.field_by_key(key_a), 12);
+    assert_eq!(*next.field_by_key(key_b), 101);
+    assert_eq!(*next.field_by_key(key_sum), 113);
+    assert_eq!(*next.facet::<ScoreFacet>(), 113);
+}
+
+#[test]
 fn view_data_preserves_precedence_order_for_damirror_view() {
     #[derive(Debug, PartialEq, Eq)]
     struct DummyViewPlugin(&'static str);

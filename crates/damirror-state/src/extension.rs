@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::facet::{CombineFn, ErasedFacetInput, ErasedFacetProvider, Facet, Precedence};
-use crate::field::ErasedStateField;
+use crate::field::{ErasedStateField, FieldId};
 use crate::transaction::StateEffect;
 
 static NEXT_COMPARTMENT_ID: AtomicU64 = AtomicU64::new(1);
@@ -300,7 +300,7 @@ impl Configuration {
     /// (used during initial `StateField::create` bootstrapping).
     pub fn evaluate_facets(
         &self,
-        field_values: &HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+        field_values: &HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
         static_only: bool,
     ) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
         let mut outputs = HashMap::with_capacity(self.facets.len());
@@ -336,7 +336,7 @@ struct Collector<'a> {
     active_compartments: HashMap<u64, Extension>,
     order: usize,
     fields_in_order: Vec<ErasedStateField>,
-    seen_fields: HashSet<TypeId>,
+    seen_fields: HashSet<FieldId>,
     facets: HashMap<TypeId, FacetPlan>,
     view_data: Vec<(Precedence, usize, Arc<dyn Any + Send + Sync>)>,
 }
@@ -431,7 +431,7 @@ fn topo_sort_fields(fields: Vec<ErasedStateField>) -> Vec<ErasedStateField> {
         return fields;
     }
 
-    let index_by_id: HashMap<TypeId, usize> = fields
+    let index_by_id: HashMap<FieldId, usize> = fields
         .iter()
         .enumerate()
         .map(|(i, f)| (f.field_id, i))
@@ -450,7 +450,7 @@ fn topo_sort_fields(fields: Vec<ErasedStateField>) -> Vec<ErasedStateField> {
     fn dfs(
         idx: usize,
         fields: &[ErasedStateField],
-        index_by_id: &HashMap<TypeId, usize>,
+        index_by_id: &HashMap<FieldId, usize>,
         marks: &mut [Mark],
         order: &mut Vec<usize>,
     ) {

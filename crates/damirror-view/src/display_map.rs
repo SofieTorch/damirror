@@ -441,9 +441,12 @@ pub fn collect_inline_decorations(
 // ---------------------------------------------------------------------------
 
 /// Adjusts a horizontal cursor movement from `prev_pos` to `target_pos` so it skips
-/// cleanly across any active [`AtomicRanges`] or non-empty `Decoration::Replace` spans.
-pub fn skip_atomic_ranges(
+/// cleanly across any active [`AtomicRanges`] or non-empty `Decoration::Replace` spans
+/// (from both state-level [`DecorationsFacet`](crate::decoration::DecorationsFacet) and
+/// any view-scoped `extra_decorations` emitted by [`ViewPlugin`](crate::plugin::ViewPlugin)s).
+pub fn skip_atomic_ranges_with(
     state: &EditorState,
+    extra_decorations: &[RangeSet<Decoration>],
     prev_pos: usize,
     mut target_pos: usize,
     moving_left: bool,
@@ -451,7 +454,7 @@ pub fn skip_atomic_ranges(
     let atomic_sets = state.facet::<AtomicRanges>();
     let deco_sets = state.facet::<crate::decoration::DecorationsFacet>();
 
-    // Iterate to handle adjacent atomic ranges cleanly.
+    // Iterate to handle adjacent or overlapping atomic ranges cleanly.
     for _ in 0..16 {
         let mut jumped = false;
 
@@ -464,7 +467,7 @@ pub fn skip_atomic_ranges(
             }
         }
 
-        for set in deco_sets.iter() {
+        for set in deco_sets.iter().chain(extra_decorations.iter()) {
             for entry in set.iter_between(target_pos.min(prev_pos), target_pos.max(prev_pos)) {
                 if matches!(entry.value, Decoration::Replace { .. })
                     && entry.from < entry.to
@@ -482,6 +485,22 @@ pub fn skip_atomic_ranges(
     }
 
     target_pos
+}
+
+/// Adjusts a horizontal cursor movement from `prev_pos` to `target_pos` so it skips
+/// cleanly across any active [`AtomicRanges`] or state-level `Decoration::Replace` spans.
+///
+/// When moving inside an [`EditorView`](crate::view::EditorView) that may have active
+/// [`ViewPlugin`](crate::plugin::ViewPlugin) replacement decorations, prefer
+/// [`EditorView::skip_atomic_ranges`](crate::view::EditorView::skip_atomic_ranges) or
+/// [`skip_atomic_ranges_with`].
+pub fn skip_atomic_ranges(
+    state: &EditorState,
+    prev_pos: usize,
+    target_pos: usize,
+    moving_left: bool,
+) -> usize {
+    skip_atomic_ranges_with(state, &[], prev_pos, target_pos, moving_left)
 }
 
 #[inline]
@@ -608,5 +627,22 @@ mod tests {
         );
         assert_eq!(skip_atomic_ranges(&overlap_state, 2, 3, false), 10);
         assert_eq!(skip_atomic_ranges(&overlap_state, 10, 9, true), 2);
+
+        // ViewPlugin-supplied Decoration::Replace ranges (not in AtomicRanges or DecorationsFacet)
+        // must also be skipped via `skip_atomic_ranges_with`.
+        let plain_state = EditorState::create("0123456789abcdef", ());
+        let plugin_decos = vec![RangeSet::of([RangeEntry::new(
+            3,
+            8,
+            Decoration::replace(None),
+        )])];
+        assert_eq!(
+            skip_atomic_ranges_with(&plain_state, &plugin_decos, 3, 4, false),
+            8
+        );
+        assert_eq!(
+            skip_atomic_ranges_with(&plain_state, &plugin_decos, 8, 7, true),
+            3
+        );
     }
 }

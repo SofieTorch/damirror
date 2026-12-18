@@ -1,11 +1,12 @@
 //! Standard text editing and cursor movement commands producing [`TransactionSpec`]s.
 
 use damirror_state::{
-    Affinity, ChangeSpec, EditorSelection, EditorState, Extension, Facet, SelectionRange, TabSize,
-    Text, TransactionSpec, UserEvent, facet_of,
+    Affinity, ChangeSpec, EditorSelection, EditorState, Extension, Facet, RangeSet, SelectionRange,
+    TabSize, Text, TransactionSpec, UserEvent, facet_of,
 };
 use damirror_view::cursor::{next_word_boundary, prev_word_boundary};
-use damirror_view::display_map::skip_atomic_ranges;
+use damirror_view::decoration::Decoration;
+use damirror_view::display_map::skip_atomic_ranges_with;
 use gpui::SharedString;
 
 /// Facet configuring the line-comment prefix used by [`toggle_line_comment_spec`] (`Mod-/`,
@@ -61,8 +62,18 @@ pub fn insert_tab_spec(state: &EditorState) -> TransactionSpec {
     insert_text_spec(state, &spaces, UserEvent::input_type())
 }
 
-/// Deletes active selections, or the previous extended grapheme cluster for collapsed carets.
+/// Deletes active selections, or the previous extended grapheme cluster (or atomic
+/// hidden/replaced span) for collapsed carets.
 pub fn delete_backward_spec(state: &EditorState) -> TransactionSpec {
+    delete_backward_with_decorations_spec(state, &[])
+}
+
+/// Like [`delete_backward_spec`], also respecting view-scoped `Decoration::Replace` spans
+/// (e.g. from [`EditorView::plugin_decorations`](damirror_view::EditorView::plugin_decorations)).
+pub fn delete_backward_with_decorations_spec(
+    state: &EditorState,
+    extra_decorations: &[RangeSet<Decoration>],
+) -> TransactionSpec {
     let doc = state.doc();
     let mut changes = Vec::new();
     let mut new_ranges = Vec::with_capacity(state.selection().ranges().len());
@@ -72,7 +83,9 @@ pub fn delete_backward_spec(state: &EditorState) -> TransactionSpec {
         let (from, to) = if !range.is_empty() {
             (range.from(), range.to())
         } else if range.head > 0 {
-            (doc.prev_grapheme(range.head), range.head)
+            let raw = doc.prev_grapheme(range.head);
+            let target = skip_atomic_ranges_with(state, extra_decorations, range.head, raw, true);
+            (target, range.head)
         } else {
             (0, 0)
         };
@@ -95,8 +108,18 @@ pub fn delete_backward_spec(state: &EditorState) -> TransactionSpec {
         .scroll_into_view(true)
 }
 
-/// Deletes active selections, or the next extended grapheme cluster for collapsed carets.
+/// Deletes active selections, or the next extended grapheme cluster (or atomic
+/// hidden/replaced span) for collapsed carets.
 pub fn delete_forward_spec(state: &EditorState) -> TransactionSpec {
+    delete_forward_with_decorations_spec(state, &[])
+}
+
+/// Like [`delete_forward_spec`], also respecting view-scoped `Decoration::Replace` spans
+/// (e.g. from [`EditorView::plugin_decorations`](damirror_view::EditorView::plugin_decorations)).
+pub fn delete_forward_with_decorations_spec(
+    state: &EditorState,
+    extra_decorations: &[RangeSet<Decoration>],
+) -> TransactionSpec {
     let doc = state.doc();
     let len = doc.len_bytes();
     let mut changes = Vec::new();
@@ -107,7 +130,9 @@ pub fn delete_forward_spec(state: &EditorState) -> TransactionSpec {
         let (from, to) = if !range.is_empty() {
             (range.from(), range.to())
         } else if range.head < len {
-            (range.head, doc.next_grapheme(range.head))
+            let raw = doc.next_grapheme(range.head);
+            let target = skip_atomic_ranges_with(state, extra_decorations, range.head, raw, false);
+            (range.head, target)
         } else {
             (len, len)
         };
@@ -205,6 +230,18 @@ pub fn move_horizontal_spec(
     by_word: bool,
     extend: bool,
 ) -> TransactionSpec {
+    move_horizontal_with_decorations_spec(state, &[], left, by_word, extend)
+}
+
+/// Like [`move_horizontal_spec`], also skipping view-scoped `Decoration::Replace` spans
+/// emitted by [`ViewPlugin`](damirror_view::ViewPlugin)s.
+pub fn move_horizontal_with_decorations_spec(
+    state: &EditorState,
+    extra_decorations: &[RangeSet<Decoration>],
+    left: bool,
+    by_word: bool,
+    extend: bool,
+) -> TransactionSpec {
     let doc = state.doc();
     let ranges: Vec<SelectionRange> = state
         .selection()
@@ -226,7 +263,8 @@ pub fn move_horizontal_spec(
             } else {
                 doc.next_grapheme(r.head)
             };
-            let next_head = skip_atomic_ranges(state, r.head, raw_head, left);
+            let next_head =
+                skip_atomic_ranges_with(state, extra_decorations, r.head, raw_head, left);
             if extend {
                 SelectionRange {
                     anchor: r.anchor,

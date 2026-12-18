@@ -4,13 +4,13 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::builtin::{FilterResult, TransactionExtender, TransactionFilter};
+use crate::builtin::{FilterResult, ReadOnly, TransactionExtender, TransactionFilter};
 use crate::change::{ChangeError, ChangeSet};
 use crate::extension::{
     Compartment, CompartmentReconfigure, Configuration, Extension, IntoExtension, ReconfigureAll,
 };
 use crate::facet::Facet;
-use crate::field::StateField;
+use crate::field::{FieldId, StateField, StateFieldKey};
 use crate::selection::EditorSelection;
 use crate::text::Text;
 use crate::transaction::{Annotation, StateEffect, Transaction, TransactionSpec};
@@ -21,7 +21,7 @@ use crate::transaction::{Annotation, StateEffect, Transaction, TransactionSpec};
 pub struct EditorState {
     doc: Text,
     selection: EditorSelection,
-    fields: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    fields: Arc<HashMap<FieldId, Arc<dyn Any + Send + Sync>>>,
     facets: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     config: Arc<Configuration>,
 }
@@ -49,7 +49,7 @@ impl EditorState {
         let static_facets = Arc::new(config.evaluate_facets(&HashMap::new(), true));
 
         // 2. Initialize StateFields in topological order.
-        let mut field_map: HashMap<TypeId, Arc<dyn Any + Send + Sync>> =
+        let mut field_map: HashMap<FieldId, Arc<dyn Any + Send + Sync>> =
             HashMap::with_capacity(config.fields.len());
 
         for field_desc in &config.fields {
@@ -104,8 +104,32 @@ impl EditorState {
     /// Returns the value of [`StateField`] `F`, or `None` if not registered.
     pub fn try_field<F: StateField>(&self) -> Option<&F::Value> {
         self.fields
-            .get(&TypeId::of::<F>())
+            .get(&FieldId::Typed(TypeId::of::<F>()))
             .and_then(|v| v.downcast_ref::<F::Value>())
+    }
+
+    /// Returns a reference to the value of the multi-instance [`StateFieldKey`] `key`.
+    ///
+    /// Panics if `key` is not registered in this state's extensions. Use
+    /// [`Self::try_field_by_key`] if the field is optional.
+    pub fn field_by_key<T: Clone + Send + Sync + 'static>(&self, key: StateFieldKey<T>) -> &T {
+        self.try_field_by_key(key).unwrap_or_else(|| {
+            panic!(
+                "StateFieldKey<{}>(id={}) is not registered in this EditorState",
+                std::any::type_name::<T>(),
+                key.id()
+            )
+        })
+    }
+
+    /// Returns the value of [`StateFieldKey`] `key`, or `None` if not registered.
+    pub fn try_field_by_key<T: Clone + Send + Sync + 'static>(
+        &self,
+        key: StateFieldKey<T>,
+    ) -> Option<&T> {
+        self.fields
+            .get(&key.field_id())
+            .and_then(|v| v.downcast_ref::<T>())
     }
 
     /// Returns the combined output of [`Facet`] `F`.
@@ -157,10 +181,12 @@ impl EditorState {
         spec: TransactionSpec,
         allow_filters: bool,
     ) -> Result<Transaction, ChangeError> {
-        let mut tr = self.build_draft(spec.clone())?;
+        let filtering = allow_filters && spec.filter;
+        let mut tr = self.build_draft(spec)?;
 
-        // 1. Run TransactionFilter facets.
-        if allow_filters && spec.filter {
+        // 1. Run TransactionFilter facets sequentially, chaining `Replace` results
+        // into all remaining filters (never re-running earlier filters).
+        if filtering {
             let filters = self.facet::<TransactionFilter>();
             for filter in filters.iter() {
                 match filter(&tr) {
@@ -168,11 +194,18 @@ impl EditorState {
                     FilterResult::Reject => {
                         return Ok(self.noop_transaction());
                     }
-                    FilterResult::Replace(mut replacement) => {
-                        replacement.filter = false;
-                        return self.apply_spec(replacement, false);
+                    FilterResult::Replace(replacement) => {
+                        let continue_filtering = replacement.filter;
+                        tr = self.build_draft(replacement)?;
+                        if !continue_filtering {
+                            break;
+                        }
                     }
                 }
+            }
+
+            if tr.doc_changed() && *self.facet::<ReadOnly>() {
+                return Ok(self.noop_transaction());
             }
         }
 
@@ -188,6 +221,12 @@ impl EditorState {
             for extra in extra_specs {
                 self.merge_extension_spec(&mut tr, extra)?;
             }
+        }
+
+        // Enforce ReadOnly after extenders as well so no extender can mutate a
+        // read-only document on a filtered transaction.
+        if filtering && tr.doc_changed() && *self.facet::<ReadOnly>() {
+            return Ok(self.noop_transaction());
         }
 
         // 3. Check for root or compartment reconfiguration effects.

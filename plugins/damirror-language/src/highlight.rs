@@ -175,6 +175,15 @@ pub fn highlight_style(style: HighlightStyle) -> Extension {
 /// (`tree-sitter`, `typst-syntax`, or a custom lexer) to `damirror-language`.
 pub trait SyntaxProvider: Send + Sync + 'static {
     fn tokenize(&self, doc: &Text) -> Vec<Token>;
+
+    /// Builds a structured [`SyntaxTree`](crate::tree::SyntaxTree) for `doc`.
+    ///
+    /// Defaults to constructing a delimiter-nested tree (`BraceBlock`, `ParenGroup`,
+    /// `BracketGroup`, `CodeFence`) from `tokens`; override this when connecting a full
+    /// parser such as `tree-sitter` or `typst-syntax`.
+    fn parse_tree(&self, doc: &Text, tokens: &[Token]) -> crate::tree::SyntaxTree {
+        crate::tree::SyntaxTree::from_tokens_and_delimiters(doc, tokens)
+    }
 }
 
 struct FnSyntaxProvider<F>(F);
@@ -256,13 +265,16 @@ impl ViewPlugin for SyntaxHighlightPlugin {
     }
 }
 
-/// Attaches a [`SyntaxProvider`] to an editor, parsing tokens into [`SyntaxField`] and
-/// rendering viewport-sliced syntax decorations with automatic Dark/Light [`HighlightStyle`] selection.
+/// Attaches a [`SyntaxProvider`] to an editor, populating [`SyntaxField`] and
+/// [`SyntaxTreeField`](crate::tree::SyntaxTreeField) and rendering viewport-sliced syntax
+/// decorations with automatic Dark/Light [`HighlightStyle`] selection.
 pub fn language(provider: impl SyntaxProvider) -> Extension {
+    let provider: Arc<dyn SyntaxProvider> = Arc::new(provider);
     (
         StateFieldExt::new(SyntaxField {
-            provider: Arc::new(provider),
+            provider: Arc::clone(&provider),
         }),
+        StateFieldExt::new(crate::tree::SyntaxTreeField { provider }).depends_on::<SyntaxField>(),
         view_plugin(|_, _| SyntaxHighlightPlugin),
     )
         .into_extension()

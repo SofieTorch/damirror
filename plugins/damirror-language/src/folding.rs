@@ -557,22 +557,18 @@ impl Gutter for FoldGutter {
     ) -> Option<GutterMarker> {
         let fold_state = state.try_field::<FoldField>();
         if fold_state.is_some_and(|fs| fs.is_folded_at(line_info.index)) {
-            return Some(GutterMarker {
-                text: SharedString::from("▸"),
-                color: Some(theme.caret),
-                font_weight: Some(FontWeight::BOLD),
-            });
+            return Some(
+                GutterMarker::text("▸")
+                    .with_color(theme.caret)
+                    .with_font_weight(FontWeight::BOLD),
+            );
         }
         if foldable_range(state, line_info.index).is_some() {
-            return Some(GutterMarker {
-                text: SharedString::from("▾"),
-                color: Some(if is_active_line {
-                    theme.gutter_active_foreground
-                } else {
-                    theme.gutter_foreground
-                }),
-                font_weight: None,
-            });
+            return Some(GutterMarker::text("▾").with_color(if is_active_line {
+                theme.gutter_active_foreground
+            } else {
+                theme.gutter_foreground
+            }));
         }
         None
     }

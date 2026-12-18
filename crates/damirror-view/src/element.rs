@@ -18,7 +18,7 @@ use gpui::{
 };
 
 use crate::display_map::{BlockPlan, LineProjection, collect_inline_decorations};
-use crate::gutter::GutterFacet;
+use crate::gutter::{Gutter, GutterFacet, GutterMarker};
 use crate::layout::{
     GutterHit, InteractiveRegion, LaidOutLine, LayoutSnapshot, RichSegment, VisibleLine,
     collect_line_decorations, shape_line_auto,
@@ -54,10 +54,72 @@ pub struct EditorPrepaintState {
     total_content_height: Pixels,
     gutter_total_width: Pixels,
     gutter_cells: Vec<PreparedGutterCell>,
+    gutter_widgets: Vec<AnyElement>,
     placeholder_line: Option<(gpui::Point<Pixels>, Pixels, ShapedLine)>,
     inline_widgets: Vec<AnyElement>,
     block_widgets: Vec<AnyElement>,
     tooltips: Vec<AnyElement>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_gutter_marker(
+    marker: GutterMarker,
+    gutter: &dyn Gutter,
+    col_x: Pixels,
+    y_top: Pixels,
+    col_w: Pixels,
+    cell_h: Pixels,
+    state: &EditorState,
+    view: &Entity<EditorView>,
+    theme: &crate::theme::EditorTheme,
+    gutter_cells: &mut Vec<PreparedGutterCell>,
+    gutter_widgets: &mut Vec<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(widget) = marker.widget {
+        let mut elem = widget.to_element(state, view, window, cx);
+        let _measured = elem.layout_as_root(
+            size(
+                AvailableSpace::Definite(col_w),
+                AvailableSpace::Definite(cell_h),
+            ),
+            window,
+            cx,
+        );
+        elem.prepaint_at(point(col_x, y_top), window, cx);
+        gutter_widgets.push(elem);
+    } else if !marker.text.is_empty() {
+        let font_size = theme.font_size * 0.88;
+        let run = TextRun {
+            len: marker.text.len(),
+            font: Font {
+                family: theme.font_family.clone(),
+                features: FontFeatures::default(),
+                fallbacks: None,
+                weight: marker.font_weight.unwrap_or(FontWeight::NORMAL),
+                style: FontStyle::Normal,
+            },
+            color: marker.color.unwrap_or(theme.gutter_foreground),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window
+            .text_system()
+            .shape_line(marker.text, font_size, &[run], None);
+        let x_origin = if gutter.align_right() {
+            col_x + (col_w - shaped.width - px(8.0)).max(px(4.0))
+        } else {
+            col_x + px(6.0)
+        };
+        gutter_cells.push(PreparedGutterCell {
+            x_origin,
+            y_top,
+            line_height: cell_h,
+            shaped,
+        });
+    }
 }
 
 impl Element for EditorElement {
@@ -194,6 +256,7 @@ impl Element for EditorElement {
         let mut visible_lines = Vec::new();
         let mut measured_heights = Vec::new();
         let mut gutter_cells = Vec::new();
+        let mut gutter_widgets: Vec<AnyElement> = Vec::new();
         let mut inline_widgets: Vec<AnyElement> = Vec::new();
         let mut block_widgets: Vec<AnyElement> = Vec::new();
         let mut interactive_regions: Vec<InteractiveRegion> = Vec::new();
@@ -245,41 +308,22 @@ impl Element for EditorElement {
                             line_info: start_info,
                             bounds: Bounds::new(point(col_x, y_top), size(col_w, rep_height)),
                         });
-                        if let Some(marker) = g.marker(&state, start_info, is_active, &theme)
-                            && !marker.text.is_empty()
-                        {
-                            let font_size = theme.font_size * 0.88;
-                            let run = TextRun {
-                                len: marker.text.len(),
-                                font: Font {
-                                    family: theme.font_family.clone(),
-                                    features: FontFeatures::default(),
-                                    fallbacks: None,
-                                    weight: marker.font_weight.unwrap_or(FontWeight::NORMAL),
-                                    style: FontStyle::Normal,
-                                },
-                                color: marker.color.unwrap_or(theme.gutter_foreground),
-                                background_color: None,
-                                underline: None,
-                                strikethrough: None,
-                            };
-                            let shaped = window.text_system().shape_line(
-                                marker.text,
-                                font_size,
-                                &[run],
-                                None,
-                            );
-                            let x_origin = if g.align_right() {
-                                col_x + (col_w - shaped.width - px(8.0)).max(px(4.0))
-                            } else {
-                                col_x + px(6.0)
-                            };
-                            gutter_cells.push(PreparedGutterCell {
-                                x_origin,
+                        if let Some(marker) = g.marker(&state, start_info, is_active, &theme) {
+                            prepare_gutter_marker(
+                                marker,
+                                g.as_ref(),
+                                col_x,
                                 y_top,
-                                line_height: marker_h,
-                                shaped,
-                            });
+                                col_w,
+                                marker_h,
+                                &state,
+                                &self.view,
+                                &theme,
+                                &mut gutter_cells,
+                                &mut gutter_widgets,
+                                window,
+                                cx,
+                            );
                         }
                         col_x += col_w;
                     }
@@ -380,39 +424,22 @@ impl Element for EditorElement {
                             size(col_w, row0.height),
                         ),
                     });
-                    if let Some(marker) = g.marker(&state, line_info, is_active, &theme)
-                        && !marker.text.is_empty()
-                    {
-                        let font_size = theme.font_size * 0.88;
-                        let run = TextRun {
-                            len: marker.text.len(),
-                            font: Font {
-                                family: theme.font_family.clone(),
-                                features: FontFeatures::default(),
-                                fallbacks: None,
-                                weight: marker.font_weight.unwrap_or(FontWeight::NORMAL),
-                                style: FontStyle::Normal,
-                            },
-                            color: marker.color.unwrap_or(theme.gutter_foreground),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let shaped =
-                            window
-                                .text_system()
-                                .shape_line(marker.text, font_size, &[run], None);
-                        let x_origin = if g.align_right() {
-                            col_x + (col_w - shaped.width - px(8.0)).max(px(4.0))
-                        } else {
-                            col_x + px(6.0)
-                        };
-                        gutter_cells.push(PreparedGutterCell {
-                            x_origin,
-                            y_top: origin.y + row0.y_local_top,
-                            line_height: row0.height,
-                            shaped,
-                        });
+                    if let Some(marker) = g.marker(&state, line_info, is_active, &theme) {
+                        prepare_gutter_marker(
+                            marker,
+                            g.as_ref(),
+                            col_x,
+                            origin.y + row0.y_local_top,
+                            col_w,
+                            row0.height,
+                            &state,
+                            &self.view,
+                            &theme,
+                            &mut gutter_cells,
+                            &mut gutter_widgets,
+                            window,
+                            cx,
+                        );
                     }
                     col_x += col_w;
                 }
@@ -577,6 +604,7 @@ impl Element for EditorElement {
             total_content_height,
             gutter_total_width,
             gutter_cells,
+            gutter_widgets,
             placeholder_line,
             inline_widgets,
             block_widgets,
@@ -630,6 +658,9 @@ impl Element for EditorElement {
                         window,
                         cx,
                     );
+                }
+                for elem in &mut prepaint.gutter_widgets {
+                    elem.paint(window, cx);
                 }
             }
 

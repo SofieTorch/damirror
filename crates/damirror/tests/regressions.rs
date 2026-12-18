@@ -9,15 +9,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use damirror::{
     Affinity, AtomicRanges, CloseSearch, CompletionField, CompletionKind, CompletionOption,
-    CompletionResult, Decoration, EditorSelection, EditorState, EditorTheme, EditorView, LineStyle,
-    MoveCompletionSelection, OpenSearch, Panel, PanelPosition, RangeEntry, RangeSet, SearchField,
-    SearchQuery, SetSearchQuery, TransactionSpec, UserEvent, accept_completion_spec,
-    autocomplete_ext, basic_setup, completion_source_fn, decorations, facet_of, find_all_matches,
-    panel, search_ext, skip_atomic_ranges, theme, view::cursor::visual_line_range_at,
+    CompletionResult, Decoration, EditorSelection, EditorState, EditorTheme, EditorView, Gutter,
+    GutterMarker, KeyBinding, LineInfo, LineStyle, MoveCompletionSelection, OpenSearch, Panel,
+    PanelPosition, RangeEntry, RangeSet, SearchField, SearchQuery, SetSearchQuery, TransactionSpec,
+    UserEvent, ViewPlugin, Viewport, Widget, accept_completion_spec, autocomplete_ext, basic_setup,
+    completion_source_fn, decorations, delete_backward_with_decorations_spec, facet_of,
+    find_all_matches, gutter, keymap, move_horizontal_with_decorations_spec, on_editor_mouse_down,
+    panel, search_ext, skip_atomic_ranges, theme, view::cursor::visual_line_range_at, view_plugin,
 };
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Entity, FontWeight, IntoElement,
-    ParentElement, Styled, Window, WindowBounds, WindowOptions, div, px, rgb, size,
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    PlatformInput, Styled, Window, WindowBounds, WindowOptions, div, point, px, rgb, size,
 };
 
 fn draw_frame(win: AnyWindowHandle, cx: &mut gpui::AsyncApp) {
@@ -374,6 +377,259 @@ Body line directly beneath the heading.
                 })
                 .unwrap();
                 draw_frame(win.into(), cx);
+            }
+
+            // -----------------------------------------------------------------
+            // REG-010: ViewPlugin-hidden text (Decoration::replace without manual
+            // AtomicRanges) is skipped cleanly on horizontal motion and Backspace.
+            // -----------------------------------------------------------------
+            {
+                struct HideSpanPlugin;
+                impl ViewPlugin for HideSpanPlugin {
+                    fn decorations(
+                        &self,
+                        _state: &EditorState,
+                        _viewport: Viewport,
+                        _is_focused: bool,
+                    ) -> Option<RangeSet<Decoration>> {
+                        Some(RangeSet::of([RangeEntry::new(
+                            2,
+                            7,
+                            Decoration::replace(None),
+                        )]))
+                    }
+                }
+
+                win.update(cx, |view, _w, cx| {
+                    view.set_state(
+                        EditorState::create_with_selection(
+                            "ab[HID]cd",
+                            EditorSelection::cursor(2),
+                            (basic_setup(), view_plugin(|_, _| HideSpanPlugin)),
+                        ),
+                        cx,
+                    );
+                    assert_eq!(view.skip_atomic_ranges(2, 3, false), 7);
+                    assert_eq!(view.skip_atomic_ranges(7, 6, true), 2);
+
+                    let decos = view.plugin_decorations(true);
+                    let right =
+                        move_horizontal_with_decorations_spec(view.state(), &decos, false, false, false);
+                    let _ = view.dispatch(right, cx);
+                    assert_eq!(
+                        view.state().selection().main().head,
+                        7,
+                        "Right arrow must skip over ViewPlugin-hidden span 2..7"
+                    );
+
+                    // Backspace right after 2..7 deletes the entire hidden span cleanly.
+                    let decos = view.plugin_decorations(true);
+                    let del = delete_backward_with_decorations_spec(view.state(), &decos);
+                    let _ = view.dispatch(del, cx);
+                    assert_eq!(view.state().doc().to_string(), "abcd");
+                })
+                .unwrap();
+                draw_frame(win.into(), cx);
+            }
+
+            // -----------------------------------------------------------------
+            // REG-011: Multi-stroke key chords (`Ctrl-k Ctrl-s`) buffer prefix
+            // strokes, execute on completion, and cancel cleanly on mismatch.
+            // -----------------------------------------------------------------
+            {
+                let chord_hits = Arc::new(AtomicUsize::new(0));
+                let chord_hits_cb = Arc::clone(&chord_hits);
+
+                win.update(cx, |view, window, cx| {
+                    view.set_state(
+                        EditorState::create(
+                            "hello",
+                            (
+                                basic_setup(),
+                                keymap([KeyBinding::new("Ctrl-k Ctrl-s", move |_, _, _| {
+                                    chord_hits_cb.fetch_add(1, Ordering::SeqCst);
+                                    true
+                                })]),
+                            ),
+                        ),
+                        cx,
+                    );
+                    view.focus(window, cx);
+                })
+                .unwrap();
+                draw_frame(win.into(), cx);
+
+                let ctrl_k = PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers: Modifiers {
+                            control: true,
+                            ..Default::default()
+                        },
+                        key: "k".into(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                let ctrl_s = PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers: Modifiers {
+                            control: true,
+                            ..Default::default()
+                        },
+                        key: "s".into(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                let bad_x = PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "x".into(),
+                        key_char: Some("x".into()),
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+
+                cx.update_window(win.into(), |_, window, cx| {
+                    let _ = window.dispatch_event(ctrl_k.clone(), cx);
+                })
+                .unwrap();
+                win.update(cx, |view, _, _| {
+                    assert_eq!(view.pending_chord().len(), 1);
+                    assert_eq!(chord_hits.load(Ordering::SeqCst), 0);
+                })
+                .unwrap();
+
+                cx.update_window(win.into(), |_, window, cx| {
+                    let _ = window.dispatch_event(ctrl_s, cx);
+                })
+                .unwrap();
+                win.update(cx, |view, _, _| {
+                    assert!(view.pending_chord().is_empty());
+                    assert_eq!(chord_hits.load(Ordering::SeqCst), 1);
+                })
+                .unwrap();
+
+                // Prefix followed by unbound key cancels chord without inserting text.
+                cx.update_window(win.into(), |_, window, cx| {
+                    let _ = window.dispatch_event(ctrl_k, cx);
+                    let _ = window.dispatch_event(bad_x, cx);
+                })
+                .unwrap();
+                win.update(cx, |view, _, _| {
+                    assert!(view.pending_chord().is_empty());
+                    assert_eq!(view.state().doc().to_string(), "hello");
+                })
+                .unwrap();
+            }
+
+            // -----------------------------------------------------------------
+            // REG-012 & REG-013: General pointer hooks (`on_editor_mouse_down`)
+            // + GPUI widget gutter markers (`GutterMarker::widget`).
+            // -----------------------------------------------------------------
+            {
+                struct BreakpointDotWidget;
+                impl Widget for BreakpointDotWidget {
+                    fn eq_key(&self) -> u64 {
+                        1
+                    }
+                    fn to_element(
+                        &self,
+                        _state: &EditorState,
+                        _view: &Entity<EditorView>,
+                        _window: &mut Window,
+                        _cx: &mut App,
+                    ) -> AnyElement {
+                        div()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(0xf38ba8))
+                            .into_any_element()
+                    }
+                }
+
+                struct BreakpointGutter;
+                impl Gutter for BreakpointGutter {
+                    fn width(&self, _state: &EditorState, _theme: &EditorTheme) -> Pixels {
+                        px(18.0)
+                    }
+                    fn marker(
+                        &self,
+                        _state: &EditorState,
+                        line_info: LineInfo,
+                        _is_active: bool,
+                        _theme: &EditorTheme,
+                    ) -> Option<GutterMarker> {
+                        (line_info.index == 0)
+                            .then(|| GutterMarker::widget(Arc::new(BreakpointDotWidget)))
+                    }
+                }
+
+                let intercepted_pos = Arc::new(AtomicUsize::new(usize::MAX));
+                let intercepted_cb = Arc::clone(&intercepted_pos);
+
+                win.update(cx, |view, _w, cx| {
+                    view.set_state(
+                        EditorState::create_with_selection(
+                            "click_target_word",
+                            EditorSelection::cursor(0),
+                            (
+                                basic_setup(),
+                                gutter(BreakpointGutter),
+                                on_editor_mouse_down(move |ev, _, _, _| {
+                                    if let Some(pos) = ev.pos {
+                                        intercepted_cb.store(pos, Ordering::SeqCst);
+                                        return true;
+                                    }
+                                    false
+                                }),
+                            ),
+                        ),
+                        cx,
+                    );
+                })
+                .unwrap();
+                draw_frame(win.into(), cx);
+
+                let click_pt = win
+                    .update(cx, |view, _, _| {
+                        let snap = view.layout_snapshot().expect("snapshot with widget gutter");
+                        assert!(snap.gutter_hits.iter().any(|h| h.gutter_index == 1));
+                        point(snap.content_origin.x + px(40.0), snap.content_origin.y + px(8.0))
+                    })
+                    .unwrap();
+
+                cx.update_window(win.into(), |_, window, cx| {
+                    let _ = window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: click_pt,
+                            modifiers: Modifiers::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+
+                win.update(cx, |view, _, _| {
+                    let pos = intercepted_pos.load(Ordering::SeqCst);
+                    assert!(
+                        pos > 0 && pos <= "click_target_word".len(),
+                        "on_editor_mouse_down must receive hit-tested doc pos, got {pos}"
+                    );
+                    assert_eq!(
+                        view.state().selection().main().head,
+                        0,
+                        "consumed mouse_down must prevent default caret movement"
+                    );
+                })
+                .unwrap();
             }
 
             cx.update(|cx| cx.quit());

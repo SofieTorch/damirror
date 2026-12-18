@@ -10,15 +10,18 @@ use damirror_state::{
     TransactionSpec, UserEvent, facet_of,
 };
 use gpui::{
-    App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderOnce, ScrollDelta, ScrollEvent,
-    StyleRefinement, Styled, Subscription, Window, div, point, px,
+    App, Context, CursorStyle, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderOnce, ScrollDelta,
+    ScrollEvent, StyleRefinement, Styled, Subscription, Window, div, point, px,
 };
 
 use crate::cursor::{self, TripleClickBehavior, TripleClickBehaviorFacet};
 use crate::decoration::{Decoration, DecorationsFacet};
 use crate::element::EditorElement;
+use crate::events::{
+    DropHandlersFacet, EditorDropEvent, EditorPointerEvent, PointerEventKind, PointerHandlersFacet,
+};
 use crate::gutter::GutterFacet;
 use crate::keymap::KeymapFacet;
 use crate::layout::{HeightMap, LayoutSnapshot};
@@ -163,6 +166,7 @@ pub struct EditorView {
     pub(crate) blink_epoch: u64,
     pub(crate) pending_scroll_into_view: bool,
     pub(crate) hover_pos: Option<usize>,
+    pub(crate) pending_chord: Vec<gpui::Keystroke>,
     pub(crate) viewport: Viewport,
     plugins: Vec<(u64, Box<dyn ViewPlugin>)>,
     _subscriptions: Vec<Subscription>,
@@ -190,6 +194,7 @@ impl EditorView {
             this.caret_visible = false;
             this.drag_state = None;
             this.marked_range = None;
+            this.pending_chord.clear();
             cx.emit(EditorEvent::Blur);
             cx.notify();
         });
@@ -207,6 +212,7 @@ impl EditorView {
             blink_epoch: 0,
             pending_scroll_into_view: false,
             hover_pos: None,
+            pending_chord: Vec::new(),
             viewport: Viewport::default(),
             plugins,
             _subscriptions: vec![on_focus, on_blur],
@@ -229,21 +235,52 @@ impl EditorView {
     }
 
     /// Collects view-scoped decorations from all active [`ViewPlugin`]s.
-    pub(crate) fn collect_plugin_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
+    pub fn plugin_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
         self.plugins
             .iter()
             .filter_map(|(_, plugin)| plugin.decorations(&self.state, self.viewport, is_focused))
             .collect()
     }
 
+    /// Adjusts a horizontal cursor movement from `prev_pos` to `target_pos` so it skips
+    /// cleanly across [`AtomicRanges`](damirror_state::AtomicRanges), state-level
+    /// [`DecorationsFacet`] replacements, and active [`ViewPlugin`] replacements.
+    pub fn skip_atomic_ranges(
+        &self,
+        prev_pos: usize,
+        target_pos: usize,
+        moving_left: bool,
+    ) -> usize {
+        let plugin_decos = self.plugin_decorations(true);
+        crate::display_map::skip_atomic_ranges_with(
+            &self.state,
+            &plugin_decos,
+            prev_pos,
+            target_pos,
+            moving_left,
+        )
+    }
+
     /// Combines view-scoped [`ViewPlugin`] decorations with state-level [`DecorationsFacet`] sets.
     pub(crate) fn collect_all_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
         let state_decorations = self.state.facet::<DecorationsFacet>();
-        let plugin_decorations = self.collect_plugin_decorations(is_focused);
+        let plugin_decorations = self.plugin_decorations(is_focused);
         let mut all = Vec::with_capacity(state_decorations.len() + plugin_decorations.len());
         all.extend(plugin_decorations);
         all.extend(state_decorations.iter().cloned());
         all
+    }
+
+    /// Returns the buffered prefix keystrokes of an in-progress key chord (empty when idle).
+    #[inline]
+    pub fn pending_chord(&self) -> &[gpui::Keystroke] {
+        &self.pending_chord
+    }
+
+    /// Cancels any in-progress key chord.
+    #[inline]
+    pub fn clear_pending_chord(&mut self) {
+        self.pending_chord.clear();
     }
 
     /// Updates the cached [`Viewport`] and notifies active [`ViewPlugin`]s if it changed.
@@ -538,6 +575,64 @@ impl EditorView {
     // Mouse & Keyboard Event Handlers
     // -----------------------------------------------------------------------
 
+    fn dispatch_pointer_event(
+        &mut self,
+        event: &EditorPointerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let handlers = self.state.facet::<PointerHandlersFacet>();
+        for handler in handlers.iter() {
+            if handler(event, self, window, cx) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn pointer_doc_pos(&self, snapshot: &LayoutSnapshot, position: Point<Pixels>) -> Option<usize> {
+        if snapshot.bounds.contains(&position)
+            && !snapshot.is_point_in_interactive_region(position)
+            && snapshot.gutter_hit_at(position).is_none()
+        {
+            Some(
+                snapshot
+                    .hit_test_point(position, self.state.doc())
+                    .doc_offset,
+            )
+        } else {
+            None
+        }
+    }
+
+    fn on_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handlers = self.state.facet::<DropHandlersFacet>();
+        if handlers.is_empty() {
+            return;
+        }
+        let position = window.mouse_position();
+        let pos = self
+            .layout_snapshot
+            .clone()
+            .and_then(|snap| self.pointer_doc_pos(&snap, position));
+        let drop_ev = EditorDropEvent {
+            paths: paths.paths().to_vec(),
+            pos,
+            position,
+        };
+        for handler in handlers.iter() {
+            if handler(&drop_ev, self, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+        }
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -546,6 +641,7 @@ impl EditorView {
     ) {
         window.focus(&self.focus_handle, cx);
         self.marked_range = None;
+        self.pending_chord.clear();
 
         let Some(snapshot) = self.layout_snapshot.clone() else {
             return;
@@ -554,8 +650,10 @@ impl EditorView {
         if snapshot.is_point_in_interactive_region(event.position) {
             return;
         }
-        // Dispatch clicks on pluggable gutter columns (e.g., fold/unfold chevron, breakpoints).
-        if let Some(ghit) = snapshot.gutter_hit_at(event.position) {
+        // Dispatch left-clicks on pluggable gutter columns (e.g., fold/unfold chevron, breakpoints).
+        if event.button == MouseButton::Left
+            && let Some(ghit) = snapshot.gutter_hit_at(event.position)
+        {
             let gutters = self.state.facet::<GutterFacet>();
             if let Some(g) = gutters.get(ghit.gutter_index).cloned()
                 && g.on_click(ghit.line_info, self, window, cx)
@@ -564,6 +662,29 @@ impl EditorView {
                 return;
             }
         }
+
+        // Dispatch general plugin pointer handlers (`PointerHandlersFacet`) before default selection.
+        if !self.state.facet::<PointerHandlersFacet>().is_empty() {
+            let ptr_ev = EditorPointerEvent {
+                kind: PointerEventKind::MouseDown,
+                pos: self.pointer_doc_pos(&snapshot, event.position),
+                position: event.position,
+                modifiers: event.modifiers,
+                button: Some(event.button),
+                click_count: event.click_count,
+            };
+            if self.dispatch_pointer_event(&ptr_ev, window, cx) {
+                self.drag_state = None;
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        // Default caret / drag selection only runs for primary (left) button clicks.
+        if event.button != MouseButton::Left {
+            return;
+        }
+
         let hit = snapshot.hit_test_point(event.position, self.state.doc());
         let offset = hit.doc_offset;
         let affinity = hit.affinity;
@@ -737,6 +858,22 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.state.facet::<PointerHandlersFacet>().is_empty()
+            && let Some(snapshot) = self.layout_snapshot.clone()
+        {
+            let ptr_ev = EditorPointerEvent {
+                kind: PointerEventKind::MouseMove,
+                pos: self.pointer_doc_pos(&snapshot, event.position),
+                position: event.position,
+                modifiers: event.modifiers,
+                button: event.pressed_button,
+                click_count: 0,
+            };
+            if self.dispatch_pointer_event(&ptr_ev, window, cx) {
+                return;
+            }
+        }
+
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag_state = None;
             if !self.state.facet::<HoverTooltipFacet>().is_empty()
@@ -882,12 +1019,20 @@ impl EditorView {
         }
     }
 
-    fn on_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.facet::<PointerHandlersFacet>().is_empty()
+            && let Some(snapshot) = self.layout_snapshot.clone()
+        {
+            let ptr_ev = EditorPointerEvent {
+                kind: PointerEventKind::MouseUp,
+                pos: self.pointer_doc_pos(&snapshot, event.position),
+                position: event.position,
+                modifiers: event.modifiers,
+                button: Some(event.button),
+                click_count: event.click_count,
+            };
+            let _ = self.dispatch_pointer_event(&ptr_ev, window, cx);
+        }
         self.drag_state = None;
     }
 
@@ -904,16 +1049,39 @@ impl EditorView {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // While an IME composition is active, let the OS IME handle navigation/confirm keys.
         if self.marked_range.is_some() {
+            self.pending_chord.clear();
             return;
         }
 
-        // Dispatch strictly through `KeymapFacet` (ordered by Precedence + registration order).
+        // Dispatch strictly through `KeymapFacet` (ordered by Precedence + registration order),
+        // supporting both single-stroke bindings (`"Mod-z"`) and multi-stroke chords (`"Ctrl-k Ctrl-s"`).
         let bindings = self.state.facet::<KeymapFacet>();
+        let mut candidate = self.pending_chord.clone();
+        candidate.push(event.keystroke.clone());
+
         for binding in bindings.iter() {
-            if binding.matches(&event.keystroke) && (binding.run)(self, window, cx) {
+            if binding.matches_sequence(&candidate) && (binding.run)(self, window, cx) {
+                self.pending_chord.clear();
                 cx.stop_propagation();
+                cx.notify();
                 return;
             }
+        }
+
+        // If any active binding begins with `candidate`, buffer it and wait for the next stroke.
+        if bindings.iter().any(|b| b.is_prefix_for(&candidate)) {
+            self.pending_chord = candidate;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        // An unbound second stroke (or Escape) cancels the pending chord without leaking text
+        // into the document.
+        if !self.pending_chord.is_empty() {
+            self.pending_chord.clear();
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 }
@@ -976,8 +1144,13 @@ impl Render for EditorView {
             .overflow_hidden()
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_drop(cx.listener(Self::on_external_drop))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorElement::new(entity));
 

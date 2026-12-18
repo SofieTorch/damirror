@@ -21,7 +21,7 @@ pub use builtin::{
 pub use change::{Assoc, ChangeDesc, ChangeError, ChangeOp, ChangeSet, ChangeSpec, MapMode};
 pub use extension::{Compartment, Extension, IntoExtension, ReconfigureAll};
 pub use facet::{Facet, Precedence, facet_from_field, facet_from_field_many, facet_of};
-pub use field::{StateField, StateFieldExt};
+pub use field::{DynamicFieldExt, StateField, StateFieldExt, StateFieldKey};
 pub use range_set::{RangeEntry, RangeSet, RangeSetBuilder};
 pub use selection::{Affinity, EditorSelection, SelectionRange};
 pub use state::EditorState;

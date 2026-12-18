@@ -17,6 +17,7 @@ pub mod folding;
 pub mod highlight;
 pub mod indent;
 pub mod languages;
+pub mod tree;
 
 pub use brackets::{BracketMatch, bracket_matching, close_brackets, find_matching_bracket};
 pub use folding::{
@@ -29,8 +30,12 @@ pub use highlight::{
     HighlightStyle, HighlightStyleFacet, HighlightTag, SyntaxField, SyntaxProvider, Token,
     highlight_style, language, language_fn,
 };
-pub use indent::auto_indent;
+pub use indent::{
+    DefaultIndentService, IndentService, IndentServiceFacet, auto_indent, get_indentation,
+    indent_line_spec, indent_service, indent_service_fn,
+};
 pub use languages::{RustTokenizer, TypstTokenizer, rust_language, typst_language};
+pub use tree::{NodeId, SyntaxNode, SyntaxTree, SyntaxTreeBuilder, SyntaxTreeField, syntax_tree};
 
 #[cfg(test)]
 mod tests {
@@ -302,5 +307,59 @@ let fence = 1;
             .into_state();
         assert_eq!(dedented.doc().to_string(), "fn f() {\n}");
         assert_eq!(dedented.selection().main().head, 10);
+    }
+
+    #[test]
+    fn syntax_tree_builds_nested_blocks_and_drives_indent_service() {
+        let src = "\
+fn demo(x: usize) {
+    if x > 0 {
+        let s = \"{\"; // brace in string must not distort nesting
+    }
+}
+";
+        let state = EditorState::create(src, rust_language());
+        let tree = syntax_tree(&state).expect("SyntaxTreeField must be registered by language()");
+        assert_eq!(tree.root().unwrap().kind.as_ref(), "Document");
+
+        // Position inside `let s = "{";` sits inside two nested `BraceBlock`s.
+        let inner_pos = src.find("let s").unwrap();
+        let brace_ancestors: Vec<_> = tree
+            .ancestors(inner_pos)
+            .into_iter()
+            .filter(|n| n.kind.as_ref() == "BraceBlock")
+            .collect();
+        assert_eq!(brace_ancestors.len(), 2);
+
+        // `get_indentation` uses SyntaxTree nesting: line 1 -> 4 spaces, line 2 -> 8 spaces,
+        // closing brace line 3 -> 4 spaces, outer closing brace line 4 -> 0 spaces.
+        assert_eq!(
+            get_indentation(&state, state.doc().line_info(1).from),
+            Some(4)
+        );
+        assert_eq!(
+            get_indentation(&state, state.doc().line_info(2).from),
+            Some(8)
+        );
+        assert_eq!(
+            get_indentation(&state, state.doc().line_info(3).from),
+            Some(4)
+        );
+        assert_eq!(
+            get_indentation(&state, state.doc().line_info(4).from),
+            Some(0)
+        );
+
+        // Custom IndentService overrides DefaultIndentService cleanly.
+        let custom = EditorState::create(
+            "line0\nline1",
+            (indent_service_fn(|_, _| Some(6)), auto_indent()),
+        );
+        assert_eq!(get_indentation(&custom, 6), Some(6));
+        let reindented = custom
+            .update(indent_line_spec(&custom, 1).unwrap())
+            .unwrap()
+            .into_state();
+        assert_eq!(reindented.doc().to_string(), "line0\n      line1");
     }
 }

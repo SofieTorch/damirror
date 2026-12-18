@@ -30,9 +30,9 @@ Find & Replace and multi-cursor occurrence selection:
 ## `damirror-language`
 
 Parser-agnostic language intelligence (`@codemirror/language` counterpart), 100% pure Rust & WASM-safe:
-- `SyntaxProvider`, `HighlightTag`, `HighlightStyle` (built-in Catppuccin Mocha dark & GitHub Light palettes with automatic `ThemeFacet` switching), `SyntaxField`, and `language_ext()` / `language_fn()`.
+- `SyntaxProvider`, `HighlightTag`, `HighlightStyle` (built-in Catppuccin Mocha dark & GitHub Light palettes with automatic `ThemeFacet` switching), `SyntaxField`, structured `SyntaxTree` / `SyntaxTreeField` (`syntax_tree(&state)`, `SyntaxTreeBuilder`), and `language_ext()` / `language_fn()`.
 - Built-in pure-Rust tokenizers: `rust_language()` and `typst_language()` (live-swappable inside a `Compartment`).
-- `bracket_matching()` (`ViewPlugin` highlighting matched `()`/`[]`/`{}` pairs and red unmatched brackets), `close_brackets()` (`TransactionExtender` for auto-close, closer skip-over, and paired Backspace), and `auto_indent()` (indentation preservation, block opener indent, `{|}` split, and closing-brace dedent).
+- `bracket_matching()` (`ViewPlugin` highlighting matched `()`/`[]`/`{}` pairs and red unmatched brackets), `close_brackets()` (`TransactionExtender` for auto-close, closer skip-over, and paired Backspace), pluggable `IndentService` / `IndentServiceFacet` (`get_indentation`, `indent_line_spec`), and `auto_indent()` (indentation preservation, block opener indent, `{|}` split, and closing-brace dedent).
 - `code_folding()` (`FoldServiceFacet`, `FoldField`, clickable `▾`/`▸` `fold_gutter()`, clickable `⋯ N lines` fold pills via `Decoration::replace_block`, `AtomicRanges` cursor skipping, and `fold_keymap()`).
 
 ## `damirror-lint`
@@ -46,4 +46,4 @@ Diagnostics, squiggles, hover cards, quick fixes, and docked problem list (`@cod
 
 1. **Pure state / parser plugins:** Depend only on `damirror-state` (zero GPUI compile time, lightning-fast headless tests).
 2. **Styling, keymap, gutter, widget, or panel plugins:** Depend on `damirror-state`, `damirror-view`, and `gpui`.
-3. **Never hardcode global state:** Store state in a `StateField` (for immutable document-synchronized data) or a `ViewPlugin` (for viewport-scoped or persistent GPUI `Entity` state), communicate via typed `StateEffect`s, and let callers wrap your extension in a `Compartment` for live reconfiguration!
+3. **Never hardcode global state:** Store state in a `StateField` (or runtime-keyed `StateFieldKey<T>` for multi-instance fields) or a `ViewPlugin` (for viewport-scoped or persistent GPUI `Entity` state), communicate via typed `StateEffect`s, bind single strokes or multi-stroke key chords (`"Ctrl-k Ctrl-s"`) via `keymap`, intercept clicks/hovers/drops via `on_editor_mouse_down` / `hover_tooltip` / `on_editor_drop`, render text or GPUI `Widget` markers in gutters (`GutterMarker::widget`), and let callers wrap your extension in a `Compartment` for live reconfiguration!

@@ -1,9 +1,10 @@
 //! Composable, precedence-ordered keyboard binding extension point
-//! (`KeyPattern`, `KeyBinding`, `KeymapFacet`, [`keymap`]).
+//! (`KeyPattern`, `KeySequence`, `KeyBinding`, `KeymapFacet`, [`keymap`]).
 //!
 //! Mirrors CodeMirror 6's `keymap` facet: plugins (such as `damirror-commands`)
-//! register bindings at any [`Precedence`](damirror_state::Precedence), and
-//! commands return `bool` (`true` = handled / stop propagation, `false` = fall
+//! register single-stroke bindings (`"Mod-z"`) or multi-stroke key chords
+//! (`"Ctrl-k Ctrl-s"`, `"Mod-k Mod-0"`) at any [`Precedence`](damirror_state::Precedence),
+//! and commands return `bool` (`true` = handled / stop propagation, `false` = fall
 //! through to lower-precedence bindings or native OS/IME input).
 
 use std::sync::Arc;
@@ -13,14 +14,14 @@ use gpui::{Context, Keystroke, Window};
 
 use crate::view::EditorView;
 
-/// Command executed when a [`KeyBinding`] matches a keystroke.
+/// Command executed when a [`KeyBinding`] matches a keystroke or key chord.
 ///
 /// Returning `true` consumes the keystroke; returning `false` allows lower-precedence
 /// keymaps (or native OS/IME input) to handle it.
 pub type CommandFn =
     Arc<dyn Fn(&mut EditorView, &mut Window, &mut Context<EditorView>) -> bool + Send + Sync>;
 
-/// A parsed keystroke pattern (e.g. `"Mod-z"`, `"Mod-Shift-z"`, `"Alt-Left"`, `"Enter"`).
+/// A parsed single-keystroke pattern (e.g. `"Mod-z"`, `"Mod-Shift-z"`, `"Alt-Left"`, `"Enter"`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyPattern {
     pub key: String,
@@ -48,6 +49,11 @@ impl KeyPattern {
             shift: false,
             platform: false,
         };
+
+        if spec == " " {
+            pat.key = "space".to_owned();
+            return pat;
+        }
 
         let parts: Vec<&str> = spec.split('-').collect();
         for (i, raw) in parts.iter().enumerate() {
@@ -105,15 +111,75 @@ fn normalize_key_name(key: &str) -> &str {
     }
 }
 
-/// A single keybinding pairing a [`KeyPattern`] with a [`CommandFn`].
+/// A parsed sequence of one or more [`KeyPattern`]s representing either a single
+/// keystroke (`"Mod-z"`) or a whitespace-separated multi-stroke chord (`"Ctrl-k Ctrl-s"`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct KeySequence(pub Vec<KeyPattern>);
+
+impl KeySequence {
+    /// Parses a single shortcut (`"Mod-z"`) or whitespace-separated chord (`"Ctrl-k Ctrl-s"`).
+    pub fn parse(spec: &str) -> Self {
+        if spec == " " {
+            return Self(vec![KeyPattern::parse(" ")]);
+        }
+        let strokes: Vec<KeyPattern> = spec
+            .split_whitespace()
+            .filter(|s| !s.is_empty())
+            .map(KeyPattern::parse)
+            .collect();
+        Self(strokes)
+    }
+
+    /// Number of keystrokes in this sequence.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Returns `true` if this sequence contains no strokes.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Returns `true` if `strokes` matches the entire sequence exactly.
+    pub fn matches(&self, strokes: &[Keystroke]) -> bool {
+        !self.0.is_empty()
+            && self.0.len() == strokes.len()
+            && self
+                .0
+                .iter()
+                .zip(strokes.iter())
+                .all(|(pat, ks)| pat.matches(ks))
+    }
+
+    /// Returns `true` if `strokes` is a non-empty strict prefix of this chord
+    /// (i.e. more keystrokes are needed to complete it).
+    pub fn is_strict_prefix(&self, strokes: &[Keystroke]) -> bool {
+        !strokes.is_empty()
+            && self.0.len() > strokes.len()
+            && self
+                .0
+                .iter()
+                .zip(strokes.iter())
+                .all(|(pat, ks)| pat.matches(ks))
+    }
+}
+
+/// A keybinding pairing a single [`KeyPattern`] or multi-stroke [`KeySequence`] with a [`CommandFn`].
 #[derive(Clone)]
 pub struct KeyBinding {
+    /// First stroke of the binding (retained for inspection and backwards compatibility).
     pub pattern: KeyPattern,
+    /// Full keystroke sequence (length 1 for single-stroke bindings, 2+ for chords).
+    pub sequence: KeySequence,
     pub run: CommandFn,
 }
 
 impl KeyBinding {
-    /// Creates a binding matching `spec` (e.g. `"Mod-z"`, `"Shift-Left"`, `"Enter"`).
+    /// Creates a binding matching `spec` — either a single shortcut (e.g. `"Mod-z"`,
+    /// `"Shift-Left"`, `"Enter"`) or a whitespace-separated chord (e.g. `"Ctrl-k Ctrl-s"`,
+    /// `"Mod-k Mod-0"`).
     pub fn new(
         spec: &str,
         run: impl Fn(&mut EditorView, &mut Window, &mut Context<EditorView>) -> bool
@@ -121,16 +187,35 @@ impl KeyBinding {
         + Sync
         + 'static,
     ) -> Self {
+        let sequence = KeySequence::parse(spec);
+        let pattern = sequence
+            .0
+            .first()
+            .cloned()
+            .unwrap_or_else(|| KeyPattern::parse(spec));
         Self {
-            pattern: KeyPattern::parse(spec),
+            pattern,
+            sequence,
             run: Arc::new(run),
         }
     }
 
-    /// Returns `true` if this binding matches `ks`.
+    /// Returns `true` if this is a single-stroke binding matching `ks`.
     #[inline]
     pub fn matches(&self, ks: &Keystroke) -> bool {
-        self.pattern.matches(ks)
+        self.sequence.len() == 1 && self.sequence.0[0].matches(ks)
+    }
+
+    /// Returns `true` if `strokes` completes this binding's full sequence.
+    #[inline]
+    pub fn matches_sequence(&self, strokes: &[Keystroke]) -> bool {
+        self.sequence.matches(strokes)
+    }
+
+    /// Returns `true` if `strokes` is a valid non-empty strict prefix of this chord.
+    #[inline]
+    pub fn is_prefix_for(&self, strokes: &[Keystroke]) -> bool {
+        self.sequence.is_strict_prefix(strokes)
     }
 }
 
@@ -154,17 +239,46 @@ pub fn keymap(bindings: impl IntoIterator<Item = KeyBinding>) -> Extension {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Modifiers;
 
     #[test]
     fn parses_key_patterns_cleanly() {
         let p = KeyPattern::parse("Mod-Shift-Z");
-        assert_eq!(p.key, "z");
         assert!(p.mod_key);
         assert!(p.shift);
         assert!(!p.alt);
+        assert_eq!(p.key, "z");
 
         let arrow = KeyPattern::parse("Alt-ArrowLeft");
-        assert_eq!(arrow.key, "left");
         assert!(arrow.alt);
+        assert_eq!(arrow.key, "left");
+    }
+
+    #[test]
+    fn parses_and_matches_multi_stroke_chords() {
+        let seq = KeySequence::parse("Ctrl-k Ctrl-s");
+        assert_eq!(seq.len(), 2);
+
+        let ctrl_k = Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            key: "k".into(),
+            key_char: None,
+        };
+        let ctrl_s = Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            key: "s".into(),
+            key_char: None,
+        };
+
+        assert!(seq.is_strict_prefix(std::slice::from_ref(&ctrl_k)));
+        assert!(!seq.matches(std::slice::from_ref(&ctrl_k)));
+        assert!(seq.matches(&[ctrl_k.clone(), ctrl_s.clone()]));
+        assert!(!seq.is_strict_prefix(&[ctrl_k, ctrl_s]));
     }
 }
