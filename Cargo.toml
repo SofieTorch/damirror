@@ -8,6 +8,7 @@ members = [
     "plugins/damirror-autocomplete",
     "plugins/damirror-search",
 ]
+exclude = ["website/demo-wasm"]
 
 [workspace.package]
 version = "0.1.0-alpha.1"

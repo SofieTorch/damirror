@@ -313,7 +313,7 @@ impl Element for EditorElement {
                         let run = TextRun {
                             len: marker.text.len(),
                             font: Font {
-                                family: gpui::SharedString::from("Menlo"),
+                                family: theme.font_family.clone(),
                                 features: FontFeatures::default(),
                                 fallbacks: None,
                                 weight: marker.font_weight.unwrap_or(FontWeight::NORMAL),

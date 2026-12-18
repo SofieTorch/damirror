@@ -17,6 +17,19 @@ hero:
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
+## Try `damirror` Live in Your Browser
+
+This is the **real Rust + GPUI 0.3 editor** compiled to WebAssembly (WebGPU with automatic WebGL2 fallback) — zero DOM editor hacks, zero JavaScript editing logic. Click inside to type, toggle the checkboxes, flip or edit the `#flashcard(...)` card, press **`/`** for autocomplete, **`Cmd/Ctrl+F`** for Find & Replace, or **`Cmd/Ctrl+D`** for multi-cursor editing.
+
+<div class="live-demo-shell">
+  <iframe
+    src="./demo/index.html"
+    title="damirror Live GPUI WebAssembly Playground"
+    class="live-demo-frame"
+    allow="clipboard-read; clipboard-write"
+  ></iframe>
+</div>
+
 ## Why `damirror`?
 
 <CardGrid stagger>
@@ -34,7 +47,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   </Card>
 </CardGrid>
 
-## Run the Live Showcases
+## Run Locally (Native Desktop)
 
 ```sh
 # Obsidian-like Typst Studio: live preview, mixed inline font sizes,

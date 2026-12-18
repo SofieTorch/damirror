@@ -47,12 +47,21 @@ jobs:
             libxcursor-dev \
             libxi-dev
 
-      - name: Install Rust stable toolchain
+      - name: Install Rust stable toolchain (+ wasm32 target)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "damirror-linux"
+          cache-on-failure: true
+
+      - name: Cache WASM demo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "website/demo-wasm -> target"
+          shared-key: "damirror-wasm-demo"
           cache-on-failure: true
 
       - name: Build Rust API docs (rustdoc)
@@ -63,6 +72,29 @@ jobs:
           rm -rf website/public/api
           mkdir -p website/public/api
           cp -R target/doc/* website/public/api/
+
+      - name: Build live GPUI WebAssembly demo
+        run: |
+          set -euo pipefail
+          cargo build \
+            --manifest-path website/demo-wasm/Cargo.toml \
+            --target wasm32-unknown-unknown \
+            --release
+
+          WBG_VER="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' website/demo-wasm/Cargo.lock)"
+          echo "Installing matching wasm-bindgen-cli ${WBG_VER}..."
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WBG_VER}/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /tmp
+          WBG_BIN="/tmp/wasm-bindgen-${WBG_VER}-x86_64-unknown-linux-musl/wasm-bindgen"
+
+          rm -rf website/public/demo
+          mkdir -p website/public/demo
+          "${WBG_BIN}" \
+            --target web \
+            --no-typescript \
+            --out-dir website/public/demo \
+            website/demo-wasm/target/wasm32-unknown-unknown/release/damirror_web_demo.wasm
+          cp website/demo-wasm/index.html website/public/demo/index.html
 
       - uses: actions/setup-node@v4
         with:

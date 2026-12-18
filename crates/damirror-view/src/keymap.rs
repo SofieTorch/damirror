@@ -70,13 +70,22 @@ impl KeyPattern {
     }
 
     /// Returns `true` if `ks` matches this key pattern on the current OS.
+    ///
+    /// On `wasm32`, a single binary serves both macOS and Windows/Linux browsers,
+    /// so `Mod-*` accepts either `Cmd` (`platform`) or `Ctrl` (`control`).
     pub fn matches(&self, ks: &Keystroke) -> bool {
-        let expected_platform = self.platform || (self.mod_key && cfg!(target_os = "macos"));
-        let expected_control = self.control || (self.mod_key && !cfg!(target_os = "macos"));
-
         let mods = &ks.modifiers;
-        mods.platform == expected_platform
-            && mods.control == expected_control
+        let mod_ok =
+            if cfg!(target_arch = "wasm32") && self.mod_key && !self.platform && !self.control {
+                mods.platform ^ mods.control
+            } else {
+                let expected_platform =
+                    self.platform || (self.mod_key && cfg!(target_os = "macos"));
+                let expected_control = self.control || (self.mod_key && !cfg!(target_os = "macos"));
+                mods.platform == expected_platform && mods.control == expected_control
+            };
+
+        mod_ok
             && mods.alt == self.alt
             && mods.shift == self.shift
             && ks.key.eq_ignore_ascii_case(&self.key)

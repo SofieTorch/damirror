@@ -545,20 +545,15 @@ impl SearchBarView {
         let host_for_find_prev = self.host.clone();
         let host_for_find_esc = self.host.clone();
 
-        let is_dark = self
-            .host
-            .read(cx)
-            .state()
-            .facet::<ThemeFacet>()
-            .background
-            .l
-            < 0.5;
+        let host_theme = self.host.read(cx).state().facet::<ThemeFacet>().clone();
+        let is_dark = host_theme.background.l < 0.5;
         let base_theme = if is_dark {
             EditorTheme::dark()
         } else {
             EditorTheme::light()
         };
         let input_theme = ThemeOverride::colors_from(&base_theme)
+            .font_family(host_theme.font_family.clone())
             .font_size(px(13.0))
             .line_height(px(20.0))
             .padding(px(6.0), px(3.0));

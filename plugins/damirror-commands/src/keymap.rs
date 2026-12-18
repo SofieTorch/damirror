@@ -196,7 +196,7 @@ pub fn default_keymap() -> Extension {
         }),
     ];
 
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") || cfg!(target_arch = "wasm32") {
         bindings.extend([
             KeyBinding::new("Alt-Backspace", |view, _, cx| {
                 let spec = editing::delete_word_backward_spec(view.state());
@@ -269,7 +269,8 @@ pub fn default_keymap() -> Extension {
                 true
             }),
         ]);
-    } else {
+    }
+    if !cfg!(target_os = "macos") || cfg!(target_arch = "wasm32") {
         bindings.extend([
             KeyBinding::new("Ctrl-Backspace", |view, _, cx| {
                 let spec = editing::delete_word_backward_spec(view.state());

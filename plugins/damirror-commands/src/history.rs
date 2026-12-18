@@ -2,7 +2,38 @@
 //! (`StateField`, `ChangeSet::invert`, `ChangeSet::compose`) and `damirror-view`
 //! (`KeymapFacet`) APIs — with CodeMirror-style typing coalescing.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+/// Platform-portable monotonic timestamp: uses `std::time::Instant` natively
+/// and a zero-dependency no-op clock on `wasm32` (avoiding `Instant::now()` panics).
+#[derive(Clone, Copy, Debug)]
+struct HistoryTime {
+    #[cfg(not(target_arch = "wasm32"))]
+    instant: std::time::Instant,
+}
+
+impl HistoryTime {
+    #[inline]
+    fn now() -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            instant: std::time::Instant::now(),
+        }
+    }
+
+    #[inline]
+    fn elapsed_since(self, earlier: Self) -> Duration {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.instant.duration_since(earlier.instant)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = earlier;
+            Duration::ZERO
+        }
+    }
+}
 
 use damirror_state::{
     AddToHistory, ChangeSet, EditorSelection, EditorState, Extension, IntoExtension, StateField,
@@ -43,7 +74,7 @@ struct HistoryEntry {
     selection_before: EditorSelection,
     selection_after: EditorSelection,
     kind: EventKind,
-    timestamp: Instant,
+    timestamp: HistoryTime,
 }
 
 /// Persistent undo/redo stacks stored in [`EditorState`] via [`HistoryField`].
@@ -83,7 +114,7 @@ impl StateField for HistoryField {
 
     fn update(&self, mut value: HistoryState, tr: &Transaction) -> HistoryState {
         if let Some(eff) = tr.effects_of::<HistoryEffect>().next() {
-            let now = Instant::now();
+            let now = HistoryTime::now();
             if eff.is_redo {
                 if value.undone.pop().is_some()
                     && let Ok(inv) = tr.changes().invert(tr.start_state().doc())
@@ -123,13 +154,13 @@ impl StateField for HistoryField {
         };
 
         let kind = classify_event(tr);
-        let now = Instant::now();
+        let now = HistoryTime::now();
 
         let coalesced = if matches!(kind, EventKind::Input | EventKind::Delete)
             && !contains_newline(tr)
             && let Some(prev) = value.done.last_mut()
             && prev.kind == kind
-            && now.duration_since(prev.timestamp) <= self.config.new_group_delay
+            && now.elapsed_since(prev.timestamp) <= self.config.new_group_delay
             && prev.selection_after == *tr.start_state().selection()
         {
             if let Ok(merged_inv) = inverse.compose(&prev.inverse) {
