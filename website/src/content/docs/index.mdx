@@ -1,9 +1,9 @@
 ---
 title: damirror
-description: An extensible, CodeMirror 6-inspired text and rich-document editor component in Rust for stock GPUI.
+description: A modular text and rich-document editor component in pure Rust for stock GPUI.
 template: splash
 hero:
-  tagline: A CodeMirror 6-inspired, infinitely extensible editor component in Rust for stock GPUI — from a full Rust IDE with syntax highlighting, folding, and diagnostics to Obsidian-like live preview and interactive widgets.
+  tagline: A modular text and rich-document editor component in pure Rust for stock GPUI.
   actions:
     - text: Quick Start
       link: ./getting-started/quick-start/
@@ -17,11 +17,11 @@ hero:
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
-## Try `damirror` Live in Your Browser
+## Live Playground
 
-This is the **real Rust + GPUI 0.3 editor** compiled to WebAssembly (WebGPU with automatic WebGL2 fallback) — zero DOM editor hacks, zero JavaScript editing logic.
+This iframe runs the Rust + GPUI editor compiled to WebAssembly (WebGPU with WebGL2 fallback), with no JavaScript editing logic.
 
-Switch between the **Code IDE** (Rust syntax highlighting, clickable `▾` code folding, live diagnostics with hover 1-click Quick Fixes, `Mod+Shift+M` diagnostics panel, `Alt+↑/↓` line move, `Mod+/` comments, `Alt+Drag` column selection, `Mod+F` Find & Replace) and **Typst Studio** (live preview, mixed inline font sizes, clickable checkboxes, flippable `#flashcard(...)` widgets, and `/` slash commands).
+The **Code IDE** tab demonstrates syntax highlighting, code folding, diagnostics with hover quick fixes, Find & Replace, and column selection (`Alt+Drag`). The **Typst Studio** tab demonstrates live preview with mixed inline font sizes, clickable checkboxes, and interactive block widgets.
 
 <div class="live-demo-shell">
   <iframe
@@ -32,34 +32,34 @@ Switch between the **Code IDE** (Rust syntax highlighting, clickable `▾` code 
   ></iframe>
 </div>
 
-## Why `damirror`?
+## Overview
 
 <CardGrid stagger>
-  <Card title="100% CodeMirror 6 Architecture" icon="puzzle">
-    Built around immutable `EditorState`, `ChangeSet`, `StateField`, `Facet` with `Precedence`, `StateEffect`, and live-reconfigurable `Compartment`s. All five official plugins (`commands`, `language`, `lint`, `autocomplete`, `search`) depend strictly on public APIs.
+  <Card title="Stock GPUI 0.3" icon="rocket">
+    Runs on stock `gpui 0.3` with no forks. Virtualized line heights handle large files, and cursor navigation tracks visual rows across soft wraps, proportional fonts, multi-cursor selections, and OS/CJK IME.
   </Card>
-  <Card title="IDE-Grade Code Editing Out of the Box" icon="laptop">
-    `damirror-language` and `damirror-lint` bring live-swappable syntax highlighting, bracket matching, auto-closing & auto-indent, clickable code folding, wavy diagnostic squiggles, hover Quick-Fix cards, and a docked Diagnostics Panel.
+  <Card title="Code Editing Plugins" icon="laptop">
+    Syntax highlighting, structured syntax trees, bracket matching, auto-indent, code folding, inline diagnostics with quick fixes, autocomplete, and Find & Replace are provided as separate, replaceable crates.
   </Card>
-  <Card title="Lossless Plain Text + Rich Live Preview" icon="document">
-    Documents stay flat UTF-8 `ropey::Rope` plain text on disk while plugins layer mixed inline font sizes on a shared baseline (`LaidOutLine::Rich`), hidden syntax markers, clickable checkboxes, and full-width GPUI block widgets.
+  <Card title="Live Preview on Plain Text" icon="document">
+    Hide raw markup when unfocused, mix inline font sizes on a shared baseline, and place GPUI widgets inline or between lines while keeping documents as plain UTF-8 text on disk.
   </Card>
-  <Card title="Stock GPUI 0.3 — Zero Forks & WASM-Ready" icon="rocket">
-    No vendored GPUI forks and zero web dependencies in published crates. The `VisualRow` cursor engine (`goal_x`, soft-wrap `Affinity`, multi-cursor, `Alt+Drag` rectangular selection, native OS/CJK IME) runs natively and compiles cleanly to `wasm32`.
+  <Card title="Public Plugin Boundary" icon="puzzle">
+    The state layer has no GPUI dependency for fast headless tests, and official plugins depend only on public APIs. Extensions wrapped in compartments can be swapped at runtime without losing undo history.
   </Card>
 </CardGrid>
 
-## Run Locally (Native Desktop)
+## Desktop Examples
 
 ```sh
-# Full 5-plugin Code IDE: Rust/Typst syntax, clickable folding, live diagnostics
-# with hover Quick Fixes, Find & Replace, autocomplete, and polish commands
+# Full code IDE: Rust & Typst highlighting, clickable folding,
+# live diagnostics with hover quick fixes, autocomplete & Find & Replace
 cargo run -p damirror --example code_ide
 
-# Obsidian-like Typst Studio: live preview, mixed inline font sizes,
-# clickable checkboxes, flippable flashcards, `/` autocomplete & Mod+F search
+# Rich Typst notebook: live preview, mixed inline font sizes,
+# clickable checkboxes, flippable flashcards & `/` slash commands
 cargo run -p damirror --example typst_studio
 
-# Minimal plugin architecture demo (independent compartments + Mod+B bold)
+# Minimal starter: live theme, font, gutter & shortcut toggles
 cargo run -p damirror --example basic
 ```

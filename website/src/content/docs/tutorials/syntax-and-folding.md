@@ -1,55 +1,56 @@
 ---
-title: "5. Syntax Highlighting, Brackets & Folding"
-description: Plug in custom language tokenizers, automatic dark/light syntax themes, bracket intelligence, and clickable code folding using damirror-language.
+title: "5. Syntax Highlighting, Indentation & Folding"
+description: Add Rust or Typst highlighting, connect your own parser or syntax tree, customize indentation, and enable clickable code folding.
 ---
 
-`damirror-language` is `damirror`'s counterpart to `@codemirror/language`. Like every official plugin, it is built strictly on the public `damirror-state` and `damirror-view` APIs with zero web dependencies and full `wasm32-unknown-unknown` compatibility.
+`damirror-language` provides syntax highlighting, a structured syntax tree, bracket matching, auto-closing delimiters, pluggable indentation, and code folding in pure Rust (compatible with WebAssembly).
 
-## Enabling Built-In Language Features
+## Basic Setup
 
-Combine `rust_language()` (or `typst_language()`), `bracket_matching()`, `close_brackets()`, and `code_folding()` inside your editor extensions:
+Combine `rust_language()` (or `typst_language()`) with brackets, auto-indent, and folding:
 
 ```rust
 use damirror::{
-    Compartment, EditorState, basic_setup, bracket_matching, close_brackets,
-    code_folding, rust_language,
+    Compartment, EditorState, auto_indent, basic_setup, bracket_matching,
+    close_brackets, code_folding, rust_language,
 };
 
-let lang_compartment = Compartment::new();
+let lang_slot = Compartment::new();
 
 let state = EditorState::create(
     "pub fn hello() {\n    println!(\"hi\");\n}\n",
     (
         basic_setup(),
-        lang_compartment.of(rust_language()),
+        lang_slot.of(rust_language()),
         bracket_matching(),
         close_brackets(),
+        auto_indent(),
         code_folding(),
     ),
 );
 ```
 
-Wrapping the language extension in a `Compartment` lets you switch languages live (e.g., `rust_language()` ↔ `typst_language()`): `SyntaxField` automatically re-tokenizes on compartment reconfiguration.
+Because `rust_language()` sits inside a `Compartment`, you can swap it to `typst_language()` (or your own language) at any time — highlighting and the syntax tree refresh automatically.
 
-### Automatic Dark & Light Palettes
+### Automatic Dark & Light Syntax Colors
 
-By default, `damirror-language` inspects `ThemeFacet::background` luminance and selects `HighlightStyle::catppuccin_mocha()` on dark themes or `HighlightStyle::github_light()` on light themes. To supply a custom palette, register `highlight_style(...)`:
+Out of the box, `damirror-language` checks your active editor theme and picks a dark palette (`HighlightStyle::catppuccin_mocha()`) or light palette (`HighlightStyle::github_light()`) automatically. Override individual token styles whenever you want:
 
 ```rust
 use damirror::{HighlightStyle, HighlightTag, MarkStyle, highlight_style};
 use gpui::{FontWeight, rgb};
 
-let custom_palette = HighlightStyle::catppuccin_mocha().with(
+let palette = HighlightStyle::catppuccin_mocha().with(
     HighlightTag::Keyword,
     MarkStyle::color(rgb(0xff79c6).into()).with_weight(FontWeight::BOLD),
 );
 
-let ext = highlight_style(custom_palette);
+let ext = highlight_style(palette);
 ```
 
-## Connecting Your Own Parser (`SyntaxProvider`)
+## Connecting Your Own Parser or Syntax Tree
 
-`SyntaxProvider` is parser-agnostic—you can wire `tree-sitter`, `typst-syntax`, or a lightweight custom tokenizer:
+For lightweight languages, pass a tokenizer closure to `language_fn`:
 
 ```rust
 use damirror::{HighlightTag, Text, Token, language_fn};
@@ -70,22 +71,16 @@ let ini_language = language_fn(|doc: &Text| {
 });
 ```
 
-## Bracket Matching, Auto-Closing & Smart Indentation
+Every language automatically populates a structured **`SyntaxTree`** queryable via `syntax_tree(&state)` (`node_at(pos)`, `ancestors(pos)`, `enclosing_of_kind(pos, "BraceBlock")`). If you are integrating a full parser like `tree-sitter` or `typst-syntax`, implement `SyntaxProvider` and override `parse_tree(...)` using `SyntaxTreeBuilder` to supply your full AST.
 
-- **`bracket_matching()`** (`ViewPlugin`): highlights matching `()`, `[]`, and `{}` pairs next to the cursor with subtle background + underline, and flags unmatched brackets in wavy red.
-- **`close_brackets()`** (`TransactionExtender`): auto-closes `(`, `[`, `{`, `"`, and `` ` ``, skips over existing closing delimiters when re-typed, and deletes empty pairs together on Backspace.
-- **`auto_indent()`** (`TransactionExtender`): preserves leading indentation on `Enter`, adds one `TabSize` indent level after `{`/`(`/`[`, splits `{|}` cleanly across 3 lines, and dedents `}`/`]`/`)` typed on an indented line.
+## Brackets, Smart Indentation & Folding
 
-## Clickable Code Folding
+- **`bracket_matching()`** highlights matching `()`, `[]`, and `{}` pairs next to the cursor and flags unmatched brackets in red.
+- **`close_brackets()`** auto-closes delimiters (`(`, `[`, `{`, `"`, `` ` ``), skips over existing closing characters when re-typed, and deletes empty pairs together on Backspace.
+- **`auto_indent()` & `IndentService`** preserve indentation on `Enter`, indent after block openers, split `{|}` cleanly across three lines, and dedent closing braces. By default `get_indentation(&state, pos)` consults `syntax_tree(&state)`, and any language can override it via `indent_service_fn(...)`.
+- **`code_folding()`** adds clickable `▾`/`▸` arrows in the gutter, clickable `⋯ N lines` fold pills, automatic cursor skipping over folded regions, and keyboard shortcuts (`Mod+Shift+[` / `]`, `Alt+Mod+[` / `]`). Plug in language-specific fold rules with `fold_service(...)`.
 
-`code_folding()` bundles four composable pieces:
-
-1. **`fold_field()`**: `FoldField` storing disjoint folded ranges, remapping them cleanly across document edits, and dynamically providing both `Decoration::replace_block` (rendering a clickable `⋯ N lines` pill) and `AtomicRanges` (so horizontal cursor movement skips folded blocks atomically).
-2. **`default_fold_service()`**: detects fenced code blocks (```` ``` ````), multi-line `{}`/`()`/`[]` blocks, and indented blocks. Add your own grammar-aware strategy via `fold_service(impl FoldService)`.
-3. **`fold_gutter()`**: clickable `Gutter` column displaying `▾` on foldable lines and `▸` on folded blocks via `Gutter::on_click`.
-4. **`fold_keymap()`**: `Mod-Shift-[` (fold at cursor), `Mod-Shift-]` (unfold), `Alt-Mod-[` (fold all), and `Alt-Mod-]` (unfold all).
-
-Run the complete interactive showcase locally:
+Try everything together on desktop:
 
 ```sh
 cargo run -p damirror --example code_ide

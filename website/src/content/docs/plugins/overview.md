@@ -1,49 +1,47 @@
 ---
 title: Official Plugin Crates
-description: Overview of the official plugin crates shipped in the damirror workspace and guidelines for building third-party crates.
+description: What each official plugin crate gives your editor, and how to structure your own third-party plugins.
 ---
 
-Every official plugin crate lives in its own Cargo package under `plugins/` (cleanly separated from core crates under `crates/`) and depends strictly on public `damirror-state` / `damirror-view` APIs — proving that third-party crates can achieve the exact same depth of integration.
+Every official plugin lives in its own crate under `plugins/` and depends strictly on the public APIs of `damirror-state` and `damirror-view`. Everything below is enabled by default through the top-level `damirror` crate, or can be picked individually.
 
 ## `damirror-commands`
 
-Standard text editing, navigation, and coalescing undo/redo:
-- `default_keymap()` — character/word/visual-line/page/doc movement, Shift-select, Backspace/Delete/word-delete, clipboard Copy/Cut/Paste, `Mod-a` Select All, `Alt-Up`/`Alt-Down` Move Line, `Shift-Alt-Up`/`Down` Copy Line, `Mod-]`/`Mod-[`/`Shift-Tab` Indent/Dedent, `Mod-/` Toggle Line Comment (configurable via `comment_tokens`), and `Escape` multi-cursor collapse (registered at `Precedence::Low`).
-- `history()` / `history_with_config(HistoryConfig)` — `ChangeSet::invert` + 500ms typing coalescing via `ChangeSet::compose` + `Mod-z` / `Mod-Shift-z`.
-- Pure command builders (`insert_text_spec`, `delete_backward_spec`, `move_line_up_spec`, `indent_more_spec`, `toggle_line_comment_spec`, `undo_spec`, `redo_spec`, etc.) that work headlessly in unit tests.
-
-## `damirror-autocomplete`
-
-Generic completion and slash-command engine:
-- `CompletionSource` trait & `CompletionSourceFacet` — compose multiple independent completion providers.
-- `CompletionField` — tracks open menu, anchor range, filtered options, and selected index.
-- Dynamic `TooltipFacet` dropdown + `Precedence::High` `autocomplete_keymap()` (`Up`, `Down`, `Enter`, `Tab`, `Escape`, `Ctrl-Space`).
-
-## `damirror-search`
-
-Find & Replace and multi-cursor occurrence selection:
-- `SearchField` + `DecorationsFacet` match & active-match highlights.
-- Stateful docked Find & Replace bar via `ViewPlugin::panel` (dogfooding single-line `EditorView` inputs with `placeholder(...)`).
-- `highlight_selection_matches()` — highlights all other visible occurrences of the currently selected word/text.
-- `search_keymap()` (`Mod-f`, `Mod-g`, `Mod-Shift-g`, `Mod-d` Select Next Occurrence, `Escape`).
+The everyday editing behavior users expect in any text editor:
+- **Standard navigation & editing** (`default_keymap()`) — Arrow keys, word jumping, visual-line `Home`/`End`, `PageUp`/`PageDown`, `Shift`-selection, `Backspace`/`Delete`, clipboard Cut/Copy/Paste, and `Mod+A` Select All.
+- **Line & block productivity** — Move lines up/down (`Alt+Up`/`Down`), duplicate lines (`Shift+Alt+Up`/`Down`), indent/dedent selections (`Mod+]` / `Mod+[` / `Shift+Tab`), and toggle line comments (`Mod+/`, customizable per language with `comment_tokens(...)`).
+- **Coalescing Undo & Redo** (`history()`) — Groups continuous typing into smooth undo steps while breaking cleanly on pauses, newlines, and deletions (`Mod+Z` / `Mod+Shift+Z`).
+- **Headless command builders** — Pure functions returning `TransactionSpec`s so you can reuse or test editing commands without opening a GPUI window.
 
 ## `damirror-language`
 
-Parser-agnostic language intelligence (`@codemirror/language` counterpart), 100% pure Rust & WASM-safe:
-- `SyntaxProvider`, `HighlightTag`, `HighlightStyle` (built-in Catppuccin Mocha dark & GitHub Light palettes with automatic `ThemeFacet` switching), `SyntaxField`, structured `SyntaxTree` / `SyntaxTreeField` (`syntax_tree(&state)`, `SyntaxTreeBuilder`), and `language_ext()` / `language_fn()`.
-- Built-in pure-Rust tokenizers: `rust_language()` and `typst_language()` (live-swappable inside a `Compartment`).
-- `bracket_matching()` (`ViewPlugin` highlighting matched `()`/`[]`/`{}` pairs and red unmatched brackets), `close_brackets()` (`TransactionExtender` for auto-close, closer skip-over, and paired Backspace), pluggable `IndentService` / `IndentServiceFacet` (`get_indentation`, `indent_line_spec`), and `auto_indent()` (indentation preservation, block opener indent, `{|}` split, and closing-brace dedent).
-- `code_folding()` (`FoldServiceFacet`, `FoldField`, clickable `▾`/`▸` `fold_gutter()`, clickable `⋯ N lines` fold pills via `Decoration::replace_block`, `AtomicRanges` cursor skipping, and `fold_keymap()`).
+Language-aware editing that works with any parser and compiles cleanly to WebAssembly:
+- **Syntax highlighting & structured syntax trees** — Plug in any tokenizer or parser (`tree-sitter`, `typst-syntax`, or your own lexer) to populate both semantic highlight tokens and an arena-backed `SyntaxTree` (`syntax_tree(&state)`). Includes built-in pure-Rust `rust_language()` and `typst_language()` with automatic Dark/Light color palettes.
+- **Brackets & smart indentation** — `bracket_matching()` highlights matching `()`/`[]`/`{}` pairs (and flags unmatched ones), `close_brackets()` auto-closes pairs and skips over closers, and `auto_indent()` pairs with a pluggable `IndentService` (`get_indentation`, `indent_line_spec`).
+- **Clickable code folding** — `code_folding()` adds clickable `▾`/`▸` gutter arrows, clickable `⋯ N lines` fold pills, automatic cursor skipping over folded regions, and folding shortcuts (`Mod+Shift+[/]`).
 
 ## `damirror-lint`
 
-Diagnostics, squiggles, hover cards, quick fixes, and docked problem list (`@codemirror/lint` counterpart):
-- `Diagnostic`, `Severity` (`Error`, `Warning`, `Info`, `Hint`), and clickable `DiagnosticAction` quick fixes (`DiagnosticAction::replace`, `DiagnosticAction::delete`, or custom transaction builders).
-- Dual pull & push architecture: synchronous `LintSource` / `linter_fn(...)` plus external/async `SetDiagnostics` (automatically mapped across edits via `ChangeDesc`, ideal for LSP / `rust-analyzer`).
-- Viewport-sliced wavy squiggles (`lint_decorations()`), pointer-hover tooltip cards (`lint_tooltip()` via `HoverTooltipFacet`), clickable severity gutter (`lint_gutter()`), docked bottom Diagnostics Panel (`Mod-Shift-m`), and `F8` / `Shift-F8` navigation.
+Inline feedback for compilers, linters, and language servers:
+- **Synchronous or async diagnostics** — Run a fast in-process linter via `linter_fn(...)` or push async diagnostics from an LSP server like `rust-analyzer` via `set_diagnostics_spec(...)` (positions stay aligned across edits automatically).
+- **Wavy squiggles & hover quick fixes** — Highlights errors, warnings, info, and hints with wavy underlines; hovering shows a diagnostic card with one-click quick-fix buttons.
+- **Severity gutter & problems drawer** — Clickable gutter icons jump straight to the issue, `F8` / `Shift+F8` cycles through diagnostics, and `Mod+Shift+M` toggles a docked bottom Diagnostics Panel.
 
-## Writing Your Own Third-Party Plugin Crate
+## `damirror-autocomplete`
 
-1. **Pure state / parser plugins:** Depend only on `damirror-state` (zero GPUI compile time, lightning-fast headless tests).
-2. **Styling, keymap, gutter, widget, or panel plugins:** Depend on `damirror-state`, `damirror-view`, and `gpui`.
-3. **Never hardcode global state:** Store state in a `StateField` (or runtime-keyed `StateFieldKey<T>` for multi-instance fields) or a `ViewPlugin` (for viewport-scoped or persistent GPUI `Entity` state), communicate via typed `StateEffect`s, bind single strokes or multi-stroke key chords (`"Ctrl-k Ctrl-s"`) via `keymap`, intercept clicks/hovers/drops via `on_editor_mouse_down` / `hover_tooltip` / `on_editor_drop`, render text or GPUI `Widget` markers in gutters (`GutterMarker::widget`), and let callers wrap your extension in a `Compartment` for live reconfiguration!
+Drop-in completion menus and `/` slash commands:
+- Register as many independent `completion_source_fn` providers as you like.
+- Handles filtering, priority boosting, custom cursor landing offsets, floating dropdown placement, and `Up`/`Down`/`Enter`/`Tab`/`Escape`/`Ctrl+Space` navigation automatically.
+
+## `damirror-search`
+
+Find, replace, and multi-cursor selection:
+- **`Mod+F`** opens a docked Find & Replace bar (built with single-line `EditorView` inputs so the search box itself has full IME, copy/paste, and undo).
+- Supports case-sensitive and whole-word matching, live match highlights, atomic undoable **Replace All**, and **`Mod+D`** multi-cursor "Select Next Occurrence".
+- Includes `highlight_selection_matches()` to subtly highlight every other visible occurrence of the word you currently have selected.
+
+## Writing Your Own Plugin Crate
+
+1. **Pure state or parser plugins** only need `damirror-state` — zero GPUI compile time and instant unit tests.
+2. **Visual or interactive plugins** add `damirror-view` and `gpui` for decorations, inline/block widgets, text or widget gutters (`GutterMarker::widget`), single-stroke or chord keymaps (`"Ctrl-k Ctrl-s"`), hover tooltips, and pointer/drop hooks (`on_editor_mouse_down`, `on_editor_drop`).
+3. **Keep state inside the editor:** store document-synced data in a `StateField` (or `StateFieldKey<T>` when multiple instances can coexist), communicate with typed `StateEffect`s, and let callers wrap your extension in a `Compartment` so it can be toggled live.

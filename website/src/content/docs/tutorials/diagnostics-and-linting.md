@@ -1,11 +1,13 @@
 ---
 title: "6. Diagnostics & Quick Fixes"
-description: Add wavy diagnostic squiggles, hover tooltip cards with clickable quick fixes, severity gutters, and a docked diagnostics panel using damirror-lint.
+description: Show wavy underlines, hover quick-fix cards, clickable gutter badges, and a docked problems drawer from sync linters or async LSP servers.
 ---
 
-`damirror-lint` is `damirror`'s counterpart to `@codemirror/lint`. It supports both **pull-based** synchronous linters (`LintSource` / `linter_fn`) and **push-based** external/async diagnostics (`SetDiagnostics` — ideal for LSP servers, `rust-analyzer`, or background Typst compilers).
+`damirror-lint` surfaces compiler errors, style warnings, and one-click fixes right inside the editor. It works equally well for fast in-process linters and asynchronous external tools like `rust-analyzer` or a background compiler thread.
 
-## Adding a Synchronous Linter with Quick Fixes
+## Running a Synchronous Linter With Quick Fixes
+
+Add `lint_ext()` for the UI and plug in a linter closure with `linter_fn`. Attaching a `DiagnosticAction` automatically adds a clickable quick-fix button inside both the hover card and the bottom problems panel:
 
 ```rust
 use damirror::{
@@ -40,9 +42,9 @@ let state = EditorState::create(
 );
 ```
 
-## Pushing External / Async Diagnostics (LSP)
+## Pushing Async Diagnostics (LSP / Background Threads)
 
-When diagnostics arrive asynchronously from a language server or background thread, dispatch `set_diagnostics_spec(...)` (or `SetDiagnostics`):
+When diagnostics arrive asynchronously from a language server or worker thread, dispatch `set_diagnostics_spec(...)` into the editor:
 
 ```rust
 use damirror::{Diagnostic, set_diagnostics_spec};
@@ -54,14 +56,14 @@ let spec = set_diagnostics_spec([
 // view.dispatch(spec, cx);
 ```
 
-`LintField` automatically maps pushed diagnostic ranges across subsequent user edits via `ChangeDesc` until your next `SetDiagnostics` update arrives (or `ClearDiagnostics` clears them).
+If the user keeps typing before the next language-server update arrives, `damirror-lint` automatically shifts every pushed diagnostic's byte range along with their edits so squiggles stay attached to the right tokens.
 
-## Included UI & Shortcuts
+## What `lint_ext()` Includes
 
-`lint_ext()` composes five building blocks (each also usable standalone):
+`lint_ext()` bundles five pieces (each also usable on its own if you want to customize the UI):
 
-- **`lint_field()`** — `LintField` tracking pull + push diagnostics and dynamically toggling the docked bottom Diagnostics Panel via `PanelFacet`.
-- **`lint_decorations()`** — `ViewPlugin` rendering viewport-sliced wavy underlines & subtle tints in theme-adaptive Dark/Light colors.
-- **`lint_tooltip()`** — `hover_tooltip(...)` card showing severity, message, source tag, and clickable quick-fix buttons when hovering over a squiggle.
-- **`lint_gutter()`** — clickable gutter column (`●` error, `▲` warning, `○` info, `◆` hint) that jumps to the diagnostic and opens the panel.
-- **`lint_keymap()`** — `Mod-Shift-m` (toggle Diagnostics Panel), `F8` / `Alt-F8` (next diagnostic), and `Shift-F8` (previous diagnostic).
+- **Wavy underlines** (`lint_decorations()`) — viewport-sliced squiggles and subtle highlights adapted to your dark or light theme.
+- **Hover quick-fix cards** (`lint_tooltip()`) — hover over any squiggle to read the message and click a fix button without leaving the editor.
+- **Clickable severity gutter** (`lint_gutter()`) — shows the highest severity on each line (`●` error, `▲` warning, `○` info, `◆` hint); clicking jumps straight to the diagnostic and opens the panel.
+- **Docked Diagnostics Panel** — lists active issues with line/column numbers and inline fix buttons.
+- **Shortcuts** (`lint_keymap()`) — `Mod+Shift+M` toggles the Diagnostics Panel, `F8` jumps to the next issue, and `Shift+F8` jumps to the previous one.

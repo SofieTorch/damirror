@@ -1,15 +1,15 @@
 ---
 title: "1. Custom Keybindings & Commands"
-description: Add a multi-cursor Mod+B bold-wrap command using KeymapFacet and Precedence.
+description: Add single-stroke shortcuts, multi-stroke key chords, and multi-cursor editing commands to your editor.
 ---
 
-Every keyboard shortcut in `damirror` — including arrows, Enter, Backspace, and Undo/Redo — runs through `KeymapFacet` ordered by `Precedence`.
+Every keyboard shortcut in `damirror` — even arrow keys, Enter, Backspace, and Undo — is registered through the same composable `keymap` extension, ordered by priority.
 
-Because `default_keymap()` registers at `Precedence::Low`, any custom `keymap([...])` you register at `Precedence::Default` or `Precedence::High` overrides it cleanly. Returning `false` from a handler falls through to the next matching binding.
+Because the built-in editing shortcuts (`default_keymap()`) register at `Precedence::Low`, any custom binding you add at the default priority overrides them automatically. And if your handler decides a shortcut shouldn't apply right now, simply return `false` to let the next binding handle it.
 
-## Building a Multi-Cursor `Mod+B` Bold Command
+## Wrapping Every Selection in `*bold*` (`Mod+B`)
 
-This plugin wraps **every active selection** in `*...*` (supporting multi-cursor edits and keeping each inner word selected so typing or undoing feels natural):
+Let's write a small plugin that wraps **every active selection** in `*...*` when the user presses `Cmd+B` (macOS) or `Ctrl+B` (Windows/Linux). Because we loop over all selection ranges, it works seamlessly with multi-cursor editing and keeps the inner text selected afterward:
 
 ```rust
 use damirror::{
@@ -47,18 +47,30 @@ pub fn bold_shortcut_plugin() -> Extension {
             .scroll_into_view(true);
 
         let _ = view.dispatch(spec, cx);
-        true // handled; stop propagation
+        true // Handled — stop checking lower-priority bindings
     })])
 }
 ```
 
-## Key Pattern Syntax
+## Multi-Stroke Key Chords
 
-`KeyPattern::parse` supports platform-aware modifiers:
-- `Mod` — `Cmd` on macOS, `Ctrl` on Windows/Linux (e.g., `"Mod-b"`, `"Mod-Shift-z"`).
-- Explicit modifiers: `Cmd`, `Ctrl`, `Alt`, `Shift`.
-- Named keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`, `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`.
+Need two-step shortcuts like `Ctrl+K Ctrl+S` or `Mod+K Mod+0`? Separate the strokes with a space in the binding string:
 
-## Conditional Fallthrough (`return false`)
+```rust
+KeyBinding::new("Ctrl-k Ctrl-s", |view, _window, cx| {
+    // Runs only after Ctrl+K followed by Ctrl+S
+    true
+})
+```
 
-Notice how `damirror-autocomplete` binds `Enter`, `Up`, `Down`, and `Escape` at `Precedence::High`, but returns `false` whenever the completion dropdown is closed so `default_keymap()` handles normal typing and navigation automatically!
+When the first stroke matches a chord prefix, `EditorView` buffers it and waits for the second stroke. Pressing `Escape`, clicking elsewhere, blurring the editor, or hitting an unbound key cancels the chord cleanly without leaking stray text into the document.
+
+## Shortcut Syntax Cheat Sheet
+
+- **Platform-aware modifier:** `Mod` maps to `Cmd` on macOS, `Ctrl` on Windows/Linux, and accepts either in WebAssembly builds (`"Mod-b"`, `"Mod-Shift-z"`).
+- **Explicit modifiers:** `Cmd`, `Ctrl`, `Alt`, `Shift`.
+- **Named keys:** `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`, `Left`, `Right`, `Up`, `Down`, `Home`, `End`, `PageUp`, `PageDown`, `F1`..`F12`.
+
+## Letting Keys Fall Through (`return false`)
+
+Returning `false` from a key handler is one of the cleanest patterns in `damirror`. For example, `damirror-autocomplete` binds `Enter`, `Up`, `Down`, and `Escape` at high priority — but whenever the completion menu is closed, those handlers simply return `false` so normal typing and arrow navigation keep working untouched.

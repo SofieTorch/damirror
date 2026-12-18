@@ -12,7 +12,7 @@ export default defineConfig({
     starlight({
       title: isDevPreview ? 'damirror · dev' : 'damirror',
       description:
-        'An extensible, CodeMirror 6-inspired text and rich-document editor component in Rust for stock GPUI.',
+        'A modular, GPU-rendered text and rich-document editor component in pure Rust for stock GPUI.',
       customCss: ['./src/styles/custom.css'],
       social: [
         {

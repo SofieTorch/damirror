@@ -1,13 +1,13 @@
 ---
 title: "4. Autocomplete & Search"
-description: Plug custom slash commands and language completions into damirror-autocomplete, and enable Find & Replace + Mod+D multi-cursor with damirror-search.
+description: Add custom `/` slash commands, code completions, Find & Replace, and multi-cursor word selection.
 ---
 
-Both `damirror-autocomplete` and `damirror-search` are official standalone plugin crates built strictly on public `damirror-state` + `damirror-view` APIs.
+Autocomplete and search are both standalone plugins you can turn on in one line — and extend with your own completion sources whenever you need custom commands or snippets.
 
-## Adding Autocomplete & Slash Commands (`damirror-autocomplete`)
+## Building a `/` Slash-Command Menu
 
-Mount `autocomplete_ext()` once, then register as many independent `completion_source_fn` / `CompletionSource` extensions as you like. `damirror-autocomplete` handles filtering, sorting by `boost`, rendering the floating `TooltipFacet` dropdown, and `Up` / `Down` / `Enter` / `Tab` / `Escape` / `Ctrl-Space` keybindings automatically:
+Enable `autocomplete_ext()` once, then add as many completion sources as you like with `completion_source_fn`. The plugin takes care of anchoring the floating popup, filtering, sorting by boost, and handling `Up`, `Down`, `Enter`, `Tab`, `Escape`, and `Ctrl+Space`:
 
 ```rust
 use damirror::{
@@ -26,7 +26,7 @@ pub fn slash_commands() -> Extension {
                 .with_detail("#flashcard(q, a)")
                 .with_kind(CompletionKind::Command)
                 .with_apply("#flashcard(\n  q: \"\",\n  a: \"\"\n)")
-                .with_cursor_offset(18) // land cursor inside `q: "|"`!
+                .with_cursor_offset(18) // Place the cursor inside `q: "|"`
                 .with_boost(10),
             CompletionOption::new("Insert Task")
                 .with_detail("- [ ] checkbox")
@@ -47,20 +47,26 @@ pub fn slash_commands() -> Extension {
     })
 }
 
-// Compose inside EditorState::create:
-// (basic_setup(), autocomplete_ext(), slash_commands())
+// Plug it into your editor:
+// EditorState::create(doc, (basic_setup(), autocomplete_ext(), slash_commands()))
 ```
 
-## Adding Find & Replace + Multi-Cursor `Mod+D` (`damirror-search`)
+## Adding Find & Replace and Multi-Cursor Selection
 
-Drop `search_ext()` into your extension list to get:
-- **`Mod+F`** — Opens the docked Find & Replace bar (whose Find and Replace inputs are single-line `EditorView`s with full native IME, copy/paste, and undo!).
-- **`Enter` / `Shift+Enter`** (or `Mod+G` / `Mod+Shift+G`) — Jumps to the next / previous match with live `Decoration::Mark` highlights across the document.
-- **`Aa` / `W`** — Case-sensitive and whole-word toggles, plus **Replace** and atomic undoable **Replace All**.
-- **`Mod+D`** — Multi-cursor **Select Next Occurrence** (press `Escape` to collapse back to a single cursor!).
+Add `search_ext()` (and optionally `highlight_selection_matches()`) to your extensions:
 
 ```rust
-use damirror::{EditorState, basic_setup, search_ext};
+use damirror::{EditorState, basic_setup, highlight_selection_matches, search_ext};
 
-let state = EditorState::create(doc, (basic_setup(), search_ext()));
+let state = EditorState::create(
+    doc,
+    (basic_setup(), search_ext(), highlight_selection_matches()),
+);
 ```
+
+That enables:
+- **`Mod+F`** — Opens a docked Find & Replace bar (built out of single-line `EditorView` inputs, so the search inputs themselves support native IME, copy/paste, and undo).
+- **`Enter` / `Shift+Enter`** (or `Mod+G` / `Mod+Shift+G`) — Jumps between highlighted matches across the document.
+- **Case-sensitive (`Aa`) & whole-word (`W`) toggles**, single Replace, and atomic undoable **Replace All**.
+- **`Mod+D`** — Selects the next matching occurrence with a new cursor (press `Escape` to collapse back to one cursor).
+- **Selection match highlights** — Selecting any word gently highlights every other visible occurrence in the viewport.
