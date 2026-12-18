@@ -9,9 +9,9 @@
 //! toggles, floating `/` slash-command tooltips, and multi-byte UTF-8 editing.
 
 use damirror::{
-    CloseSearch, CompletionField, MoveCompletionSelection, OpenSearch, SearchField, TooltipFacet,
-    TransactionSpec, UserEvent, accept_completion_spec, select_next_occurrence_spec,
-    view::layout::LaidOutLine,
+    CloseSearch, CompletionField, FoldField, HighlightTag, MoveCompletionSelection, OpenSearch,
+    SearchField, SyntaxField, ToggleFoldAtLine, TooltipFacet, TransactionSpec, UserEvent,
+    accept_completion_spec, select_next_occurrence_spec, view::layout::LaidOutLine,
 };
 use gpui::{AnyWindowHandle, App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -22,6 +22,10 @@ mod basic_example;
 #[allow(dead_code)]
 #[path = "../examples/typst_studio.rs"]
 mod typst_studio_example;
+
+#[allow(dead_code)]
+#[path = "../examples/code_ide.rs"]
+mod code_ide_example;
 
 /// Deterministically executes a real GPUI `render -> layout -> prepaint -> paint`
 /// frame on the headless window (no flaky timer sleeps!).
@@ -53,6 +57,14 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| typst_studio_example::TypstStudioApp::new(window, cx)),
+        );
+
+        let ide_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(studio_bounds)),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| code_ide_example::CodeIdeApp::new(window, cx)),
         );
 
         cx.spawn(async move |cx| {
@@ -352,6 +364,116 @@ fn main() {
                     assert!(!snap.visible_lines.is_empty());
                 })
                 .expect("typst_studio final assertions");
+
+            // =================================================================
+            // 3. Boot & exercise `examples/code_ide.rs` (`CodeIdeApp` + `damirror-language`)
+            // =================================================================
+            let ide_win = ide_task.await.expect("code_ide window opened");
+            draw_frame(ide_win.into(), cx);
+
+            let struct_line = ide_win
+                .update(cx, |app, _window, cx| {
+                    let ed = app.editor.read(cx);
+                    let snap = ed
+                        .layout_snapshot()
+                        .expect("CodeIdeApp must populate LayoutSnapshot on first frame");
+                    assert!(!snap.visible_lines.is_empty());
+                    // Both line-numbers gutter (index 0) and fold gutter (index 1) must have hit targets.
+                    assert!(
+                        snap.gutter_hits.iter().any(|h| h.gutter_index == 0)
+                            && snap.gutter_hits.iter().any(|h| h.gutter_index == 1),
+                        "CodeIdeApp must populate gutter_hits for both line-numbers and fold gutters"
+                    );
+                    let tokens = ed.state().field::<SyntaxField>();
+                    assert!(
+                        tokens.iter().any(|t| t.tag == HighlightTag::Keyword),
+                        "Rust syntax highlighting must emit Keyword tokens"
+                    );
+                    let doc = ed.state().doc();
+                    (0..doc.len_lines())
+                        .find(|&l| doc.line_text(l).starts_with("pub struct TokenMetrics"))
+                        .expect("TokenMetrics struct line present")
+                })
+                .expect("code_ide initial frame verified");
+
+            // Fold `pub struct TokenMetrics { ... }` and render a real frame!
+            ide_win
+                .update(cx, |app, _window, cx| {
+                    app.editor.update(cx, |ed, cx| {
+                        let _ = ed.dispatch(
+                            TransactionSpec::new().effect(ToggleFoldAtLine(struct_line)),
+                            cx,
+                        );
+                    });
+                })
+                .expect("code_ide fold struct");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    let ed = app.editor.read(cx);
+                    assert!(ed.state().field::<FoldField>().is_folded_at(struct_line));
+                    let snap = ed.layout_snapshot().unwrap();
+                    assert!(
+                        !snap.interactive_regions.is_empty(),
+                        "FoldPlaceholderWidget must appear in interactive_regions"
+                    );
+                    assert!(
+                        snap.gutter_hits
+                            .iter()
+                            .any(|h| h.gutter_index == 1 && h.line_info.index == struct_line),
+                        "Folded block start line must remain clickable in fold gutter"
+                    );
+                    // Switch to Light theme + Typst language via Compartment!
+                    app.toggle_theme(window, cx);
+                    app.switch_language(code_ide_example::DemoLanguage::Typst, window, cx);
+                })
+                .expect("code_ide folded frame + switch to Typst");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    let ed = app.editor.read(cx);
+                    let tokens = ed.state().field::<SyntaxField>();
+                    assert!(
+                        tokens.iter().any(|t| t.tag == HighlightTag::Heading),
+                        "Switching to Typst via Compartment must emit Heading tokens immediately"
+                    );
+                    // FoldAll -> draw -> UnfoldAll -> auto-close bracket edit
+                    app.toggle_fold_all(window, cx);
+                })
+                .expect("code_ide Typst tokens + fold all");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    assert!(
+                        !app.editor
+                            .read(cx)
+                            .state()
+                            .field::<FoldField>()
+                            .spans()
+                            .is_empty(),
+                        "FoldAll must fold Typst blocks"
+                    );
+                    app.toggle_fold_all(window, cx);
+                    app.editor.update(cx, |ed, cx| {
+                        let eof = ed.state().doc().len_bytes();
+                        let _ = ed.dispatch(
+                            TransactionSpec::new()
+                                .insert(eof, "(")
+                                .cursor(eof + 1)
+                                .user_event(UserEvent::input_type()),
+                            cx,
+                        );
+                        assert!(
+                            ed.state().doc().to_string().ends_with("()"),
+                            "close_brackets must auto-close `(` into `()`"
+                        );
+                    });
+                })
+                .expect("code_ide unfold all + close_brackets verified");
+            draw_frame(ide_win.into(), cx);
 
             cx.update(|cx| cx.quit());
         })

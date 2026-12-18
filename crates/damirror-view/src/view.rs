@@ -19,6 +19,7 @@ use gpui::{
 use crate::cursor::{self, TripleClickBehavior, TripleClickBehaviorFacet};
 use crate::decoration::{Decoration, DecorationsFacet};
 use crate::element::EditorElement;
+use crate::gutter::GutterFacet;
 use crate::keymap::KeymapFacet;
 use crate::layout::{HeightMap, LayoutSnapshot};
 use crate::overlay::{Panel, PanelFacet, PanelPosition};
@@ -503,6 +504,16 @@ impl EditorView {
         if snapshot.is_point_in_interactive_region(event.position) {
             return;
         }
+        // Dispatch clicks on pluggable gutter columns (e.g., fold/unfold chevron, breakpoints).
+        if let Some(ghit) = snapshot.gutter_hit_at(event.position) {
+            let gutters = self.state.facet::<GutterFacet>();
+            if let Some(g) = gutters.get(ghit.gutter_index).cloned()
+                && g.on_click(ghit.line_info, self, window, cx)
+            {
+                self.drag_state = None;
+                return;
+            }
+        }
         let hit = snapshot.hit_test_point(event.position, self.state.doc());
         let offset = hit.doc_offset;
         let affinity = hit.affinity;
@@ -856,11 +867,19 @@ pub struct Editor {
 
 impl Editor {
     /// Wraps `view` as a styled GPUI element.
+    ///
+    /// Defaults to `size_full()` and `overflow_hidden()`, which callers can override
+    /// via any [`Styled`] method (e.g. `.h(px(28.0))` for a single-line input).
     pub fn new(view: &Entity<EditorView>) -> Self {
-        Self {
+        let mut ed = Self {
             view: view.clone(),
             style: StyleRefinement::default(),
-        }
+        };
+        ed.style.size.width = Some(gpui::relative(1.0).into());
+        ed.style.size.height = Some(gpui::relative(1.0).into());
+        ed.style.overflow.x = Some(gpui::Overflow::Hidden);
+        ed.style.overflow.y = Some(gpui::Overflow::Hidden);
+        ed
     }
 }
 
@@ -872,7 +891,7 @@ impl Styled for Editor {
 
 impl RenderOnce for Editor {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut container = div().overflow_hidden();
+        let mut container = div();
         *container.style() = self.style;
         container.child(self.view)
     }

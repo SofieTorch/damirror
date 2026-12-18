@@ -61,7 +61,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run unit & property tests
-        run: cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search
+        run: cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language
 
       - name: Check bare facade (no default features)
         run: cargo check -p damirror --no-default-features --lib

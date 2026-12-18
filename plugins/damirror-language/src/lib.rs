@@ -1,0 +1,264 @@
+//! Official language-intelligence plugin for `damirror` (`@codemirror/language` counterpart).
+//!
+//! Built strictly on the public `damirror-state` and `damirror-view` extension APIs with
+//! zero web dependencies and full `wasm32-unknown-unknown` compatibility:
+//!
+//! - **Parser-agnostic syntax highlighting**: [`HighlightTag`], [`HighlightStyle`],
+//!   [`HighlightStyleFacet`], [`SyntaxProvider`], [`SyntaxField`], [`language`], [`language_fn`]
+//! - **Built-in pure-Rust tokenizers**: [`rust_language`] ([`RustTokenizer`]) and
+//!   [`typst_language`] ([`TypstTokenizer`])
+//! - **Bracket intelligence**: [`bracket_matching`] and [`close_brackets`]
+//! - **Interactive code folding**: [`code_folding`], [`fold_gutter`], [`fold_keymap`],
+//!   [`FoldService`], [`FoldField`], [`FoldAtLine`], [`UnfoldAtLine`], [`ToggleFoldAtLine`]
+
+pub mod brackets;
+pub mod folding;
+pub mod highlight;
+pub mod languages;
+
+pub use brackets::{BracketMatch, bracket_matching, close_brackets, find_matching_bracket};
+pub use folding::{
+    DefaultFoldService, FoldAll, FoldAtLine, FoldField, FoldRange, FoldService, FoldServiceFacet,
+    FoldSpan, FoldState, ToggleFoldAtLine, UnfoldAll, UnfoldAtLine, code_folding,
+    default_fold_service, fold_all, fold_code, fold_field, fold_gutter, fold_keymap, fold_service,
+    foldable_range, unfold_all, unfold_code,
+};
+pub use highlight::{
+    HighlightStyle, HighlightStyleFacet, HighlightTag, SyntaxField, SyntaxProvider, Token,
+    highlight_style, language, language_fn,
+};
+pub use languages::{RustTokenizer, TypstTokenizer, rust_language, typst_language};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use damirror_state::{
+        Compartment, EditorSelection, EditorState, Text, TransactionSpec, UserEvent,
+    };
+    use damirror_view::DecorationsFacet;
+
+    #[test]
+    fn rust_tokenizer_highlights_keywords_strings_comments_and_macros() {
+        let src = Text::from(
+            "// greeting\n#[derive(Debug)]\npub fn main() {\n    let x: usize = 42;\n    println!(\"hi\", x);\n}\n",
+        );
+        let tokens = RustTokenizer.tokenize(&src);
+
+        let has = |needle: &str, tag: HighlightTag| {
+            tokens
+                .iter()
+                .any(|t| t.tag == tag && src.slice_str(t.range.clone()) == needle)
+        };
+
+        assert!(has("// greeting", HighlightTag::Comment));
+        assert!(has("#[derive(Debug)]", HighlightTag::Meta));
+        assert!(has("pub", HighlightTag::Keyword));
+        assert!(has("fn", HighlightTag::Keyword));
+        assert!(has("main", HighlightTag::FunctionName));
+        assert!(has("usize", HighlightTag::TypeName));
+        assert!(has("42", HighlightTag::Number));
+        assert!(has("println!", HighlightTag::Meta));
+        assert!(has("\"hi\"", HighlightTag::String));
+    }
+
+    #[test]
+    fn typst_tokenizer_highlights_headings_directives_math_and_units() {
+        let src = Text::from(
+            "= Notes\n#let size = 12pt\n#flashcard(q: \"What?\", a: $a^2 + b^2$)\nSee @ref1 <ref1> *bold* `raw`\n",
+        );
+        let tokens = TypstTokenizer.tokenize(&src);
+
+        let has = |needle: &str, tag: HighlightTag| {
+            tokens
+                .iter()
+                .any(|t| t.tag == tag && src.slice_str(t.range.clone()) == needle)
+        };
+
+        assert!(has("= Notes", HighlightTag::Heading));
+        assert!(has("#let", HighlightTag::Keyword));
+        assert!(has("12pt", HighlightTag::Number));
+        assert!(has("#flashcard", HighlightTag::FunctionName));
+        assert!(has("\"What?\"", HighlightTag::String));
+        assert!(has("$a^2 + b^2$", HighlightTag::Operator));
+        assert!(has("@ref1", HighlightTag::Link));
+        assert!(has("<ref1>", HighlightTag::Meta));
+        assert!(has("*bold*", HighlightTag::Strong));
+        assert!(has("`raw`", HighlightTag::Monospace));
+    }
+
+    #[test]
+    fn compartment_language_swap_recomputes_syntax_field_immediately() {
+        let comp = Compartment::new();
+        let state = EditorState::create("= Heading\npub fn demo() {}", comp.of(rust_language()));
+
+        let rust_tokens = state.field::<SyntaxField>();
+        assert!(rust_tokens.iter().any(|t| t.tag == HighlightTag::Keyword));
+        assert!(!rust_tokens.iter().any(|t| t.tag == HighlightTag::Heading));
+
+        let next = state
+            .update(TransactionSpec::new().raw_effect(comp.reconfigure(typst_language())))
+            .unwrap()
+            .into_state();
+
+        let typst_tokens = next.field::<SyntaxField>();
+        assert!(typst_tokens.iter().any(|t| t.tag == HighlightTag::Heading));
+    }
+
+    #[test]
+    fn bracket_matching_handles_nested_strings_and_unmatched() {
+        let doc = Text::from("fn f(a: &str) { let s = \"(\"; let v = [1, (2 + 3)]; }");
+        // Cursor right after outer `{` (byte 14 -> after '{' is 15)
+        let open_brace = doc.to_string().find('{').unwrap();
+        let close_brace = doc.to_string().rfind('}').unwrap();
+        let m = find_matching_bracket(&doc, open_brace).unwrap();
+        assert_eq!(m.pos, open_brace);
+        assert_eq!(m.matched, Some(close_brace));
+
+        // Backward match from after closing `}`
+        let m_back = find_matching_bracket(&doc, close_brace + 1).unwrap();
+        assert_eq!(m_back.pos, close_brace);
+        assert_eq!(m_back.matched, Some(open_brace));
+
+        // Unmatched bracket returns `matched: None`
+        let bad = Text::from("let x = (1 + 2;");
+        let bad_open = bad.to_string().find('(').unwrap();
+        let m_bad = find_matching_bracket(&bad, bad_open).unwrap();
+        assert_eq!(m_bad.pos, bad_open);
+        assert_eq!(m_bad.matched, None);
+    }
+
+    #[test]
+    fn close_brackets_auto_closes_skips_over_and_paired_backspaces() {
+        let state = EditorState::create_with_selection(
+            "fn foo",
+            EditorSelection::cursor(6),
+            close_brackets(),
+        );
+
+        // 1. Typing `(` auto-inserts `)` and leaves cursor in the middle: `fn foo(|)`
+        let state = state
+            .update(
+                TransactionSpec::new()
+                    .insert(6, "(")
+                    .cursor(7)
+                    .user_event(UserEvent::input_type()),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(state.doc().to_string(), "fn foo()");
+        assert_eq!(state.selection().main().head, 7);
+
+        // 2. Typing `)` right before `)` skips over without duplicating: `fn foo()|`
+        let skipped = state
+            .update(
+                TransactionSpec::new()
+                    .insert(7, ")")
+                    .cursor(8)
+                    .user_event(UserEvent::input_type()),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(skipped.doc().to_string(), "fn foo()");
+        assert_eq!(skipped.selection().main().head, 8);
+
+        // 3. Backspace inside empty `(|)` deletes both `(` and `)`: `fn foo|`
+        let deleted = state
+            .update(
+                TransactionSpec::new()
+                    .delete(6..7)
+                    .cursor(6)
+                    .user_event(UserEvent::delete_backward()),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(deleted.doc().to_string(), "fn foo");
+        assert_eq!(deleted.selection().main().head, 6);
+
+        // 4. UTF-8 safety: typing `(` before a multi-byte char `—` does not panic.
+        let utf8_state =
+            EditorState::create_with_selection("a—b", EditorSelection::cursor(1), close_brackets());
+        let after = utf8_state
+            .update(
+                TransactionSpec::new()
+                    .insert(1, "(")
+                    .cursor(2)
+                    .user_event(UserEvent::input_type()),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(after.doc().to_string(), "a(—b");
+    }
+
+    #[test]
+    fn code_folding_toggles_maps_across_edits_and_emits_block_decorations() {
+        let doc = "\
+fn alpha() {
+    let a = 1;
+    let b = 2;
+}
+
+fn beta() {
+    let c = 3;
+}
+
+```rust
+let fence = 1;
+```
+";
+        let state = EditorState::create(doc, code_folding());
+
+        // Line 0 (`fn alpha() {`) folds lines 0..=3; line 5 (`fn beta() {`) folds lines 5..=7;
+        // line 9 (```rust) folds lines 9..=11.
+        assert_eq!(
+            foldable_range(&state, 0),
+            Some(FoldRange {
+                start_line: 0,
+                end_line: 3
+            })
+        );
+        assert_eq!(
+            foldable_range(&state, 5),
+            Some(FoldRange {
+                start_line: 5,
+                end_line: 7
+            })
+        );
+        assert_eq!(
+            foldable_range(&state, 9),
+            Some(FoldRange {
+                start_line: 9,
+                end_line: 11
+            })
+        );
+
+        // Toggle fold on line 5 -> emits 1 block replacement decoration.
+        let folded = state
+            .update(TransactionSpec::new().effect(ToggleFoldAtLine(5)))
+            .unwrap()
+            .into_state();
+        assert!(folded.field::<FoldField>().is_folded_at(5));
+        let decos = folded.facet::<DecorationsFacet>();
+        assert!(decos.iter().any(|set| !set.is_empty()));
+
+        // Insert a new line at byte 0 -> fold on line 5 shifts cleanly to line 6!
+        let shifted = folded
+            .update(TransactionSpec::new().insert(0, "// top\n"))
+            .unwrap()
+            .into_state();
+        assert!(!shifted.field::<FoldField>().is_folded_at(5));
+        assert!(shifted.field::<FoldField>().is_folded_at(6));
+
+        // FoldAll folds alpha, beta, and fenced code block; UnfoldAll clears all.
+        let all_folded = shifted
+            .update(TransactionSpec::new().effect(FoldAll))
+            .unwrap()
+            .into_state();
+        assert_eq!(all_folded.field::<FoldField>().spans().len(), 3);
+
+        let expanded = all_folded
+            .update(TransactionSpec::new().effect(UnfoldAll))
+            .unwrap()
+            .into_state();
+        assert!(expanded.field::<FoldField>().spans().is_empty());
+    }
+}

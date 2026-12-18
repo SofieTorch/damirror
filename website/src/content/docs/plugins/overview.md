@@ -26,6 +26,14 @@ Find & Replace and multi-cursor occurrence selection:
 - Stateful docked Find & Replace bar via `ViewPlugin::panel` (dogfooding single-line `EditorView` inputs).
 - `search_keymap()` (`Mod-f`, `Mod-g`, `Mod-Shift-g`, `Mod-d` Select Next Occurrence, `Escape`).
 
+## `damirror-language`
+
+Parser-agnostic language intelligence (`@codemirror/language` counterpart), 100% pure Rust & WASM-safe:
+- `SyntaxProvider`, `HighlightTag`, `HighlightStyle` (built-in Catppuccin Mocha dark & GitHub Light palettes with automatic `ThemeFacet` switching), `SyntaxField`, and `language_ext()` / `language_fn()`.
+- Built-in pure-Rust tokenizers: `rust_language()` and `typst_language()` (live-swappable inside a `Compartment`).
+- `bracket_matching()` (`ViewPlugin` highlighting matched `()`/`[]`/`{}` pairs and red unmatched brackets) and `close_brackets()` (`TransactionExtender` for auto-close, closer skip-over, and paired Backspace).
+- `code_folding()` (`FoldServiceFacet`, `FoldField`, clickable `▾`/`▸` `fold_gutter()`, clickable `⋯ N lines` fold pills via `Decoration::replace_block`, `AtomicRanges` cursor skipping, and `fold_keymap()`).
+
 ## Writing Your Own Third-Party Plugin Crate
 
 1. **Pure state / parser plugins:** Depend only on `damirror-state` (zero GPUI compile time, lightning-fast headless tests).

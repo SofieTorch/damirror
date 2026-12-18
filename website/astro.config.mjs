@@ -48,6 +48,7 @@ export default defineConfig({
             { label: '2. Live Preview & Mixed Font Sizes', slug: 'tutorials/live-preview' },
             { label: '3. Interactive GPUI Widgets', slug: 'tutorials/interactive-widgets' },
             { label: '4. Autocomplete & Search', slug: 'tutorials/autocomplete-and-search' },
+            { label: '5. Syntax Highlighting & Folding', slug: 'tutorials/syntax-and-folding' },
           ],
         },
         {

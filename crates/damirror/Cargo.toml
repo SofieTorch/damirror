@@ -11,10 +11,11 @@ categories.workspace = true
 description = "Extensible, CodeMirror-inspired editor component for GPUI"
 
 [features]
-default = ["commands", "autocomplete", "search"]
+default = ["commands", "autocomplete", "search", "language"]
 commands = ["dep:damirror-commands"]
 autocomplete = ["dep:damirror-autocomplete"]
 search = ["commands", "dep:damirror-search"]
+language = ["dep:damirror-language"]
 
 [dependencies]
 damirror-state.workspace = true
@@ -22,6 +23,7 @@ damirror-view.workspace = true
 damirror-commands = { workspace = true, optional = true }
 damirror-autocomplete = { workspace = true, optional = true }
 damirror-search = { workspace = true, optional = true }
+damirror-language = { workspace = true, optional = true }
 gpui.workspace = true
 
 [dev-dependencies]

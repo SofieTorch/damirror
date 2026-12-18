@@ -8,6 +8,8 @@
 pub use damirror_autocomplete as autocomplete;
 #[cfg(feature = "commands")]
 pub use damirror_commands as commands;
+#[cfg(feature = "language")]
+pub use damirror_language as language;
 #[cfg(feature = "search")]
 pub use damirror_search as search;
 pub use damirror_state as state;
@@ -25,15 +27,15 @@ pub use damirror_state::{
 pub use damirror_view::{
     AttachedBlockWidget, BlockPlan, BlockReplacement, ClickAddsSelectionFacet,
     ClickAddsSelectionFn, CommandFn, Decoration, DecorationsFacet, Editor, EditorEvent,
-    EditorTheme, EditorView, Gutter, GutterFacet, GutterMarker, HitTestResult, InlineDeco,
-    InteractiveRegion, KeyBinding, KeyPattern, KeymapFacet, LaidOutLine, LinePiece, LineProjection,
-    LineStyle, LineVisualRow, LineWrapping, MarkStyle, Panel, PanelFacet, PanelPosition,
-    RichSegment, RichVisualRow, ThemeFacet, ThemeOverride, TooltipBuilder, TooltipFacet,
-    TooltipSpec, TripleClickBehavior, TripleClickBehaviorFacet, UpdateListenerFacet, ViewPlugin,
-    ViewUpdate, Viewport, VisualRow, Widget, click_adds_selection, click_adds_selection_when,
-    decorations, gutter, highlight_active_line, highlight_active_line_color, keymap, line_numbers,
-    line_wrapping, panel, skip_atomic_ranges, theme, theme_override, tooltip,
-    triple_click_behavior, update_listener, view_plugin,
+    EditorTheme, EditorView, Gutter, GutterFacet, GutterHit, GutterMarker, HitTestResult,
+    InlineDeco, InteractiveRegion, KeyBinding, KeyPattern, KeymapFacet, LaidOutLine, LinePiece,
+    LineProjection, LineStyle, LineVisualRow, LineWrapping, MarkStyle, Panel, PanelFacet,
+    PanelPosition, RichSegment, RichVisualRow, ThemeFacet, ThemeOverride, TooltipBuilder,
+    TooltipFacet, TooltipSpec, TripleClickBehavior, TripleClickBehaviorFacet, UpdateListenerFacet,
+    ViewPlugin, ViewUpdate, Viewport, VisualRow, Widget, click_adds_selection,
+    click_adds_selection_when, decorations, gutter, highlight_active_line,
+    highlight_active_line_color, keymap, line_numbers, line_wrapping, panel, skip_atomic_ranges,
+    theme, theme_override, tooltip, triple_click_behavior, update_listener, view_plugin,
 };
 
 #[cfg(feature = "commands")]
@@ -59,6 +61,17 @@ pub use damirror_search::{
     ToggleCaseSensitive, ToggleWholeWord, find_all_matches, find_next_spec, find_previous_spec,
     open_search_spec, replace_all_spec, replace_next_spec, search as search_ext, search_keymap,
     select_next_occurrence_spec,
+};
+
+#[cfg(feature = "language")]
+pub use damirror_language::{
+    BracketMatch, DefaultFoldService, FoldAll, FoldAtLine, FoldField, FoldRange, FoldService,
+    FoldServiceFacet, FoldSpan, FoldState, HighlightStyle, HighlightStyleFacet, HighlightTag,
+    RustTokenizer, SyntaxField, SyntaxProvider, ToggleFoldAtLine, Token, TypstTokenizer, UnfoldAll,
+    UnfoldAtLine, bracket_matching, close_brackets, code_folding, default_fold_service,
+    find_matching_bracket, fold_all, fold_code, fold_field, fold_gutter, fold_keymap, fold_service,
+    foldable_range, highlight_style, language as language_ext, language_fn, rust_language,
+    typst_language, unfold_all, unfold_code,
 };
 
 /// Batteries-included starter preset mirroring CodeMirror 6's `basicSetup`:

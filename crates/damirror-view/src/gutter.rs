@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use damirror_state::{EditorState, Extension, Facet, LineInfo, facet_of};
-use gpui::{FontWeight, Hsla, Pixels, SharedString, px};
+use gpui::{Context, FontWeight, Hsla, Pixels, SharedString, Window, px};
 
 use crate::theme::EditorTheme;
+use crate::view::EditorView;
 
 /// Visual marker painted inside a [`Gutter`] column alongside a logical line.
 #[derive(Clone, Debug)]
@@ -34,6 +35,19 @@ pub trait Gutter: Send + Sync + 'static {
     /// Right-aligns marker text within the column (`true` for line numbers).
     fn align_right(&self) -> bool {
         true
+    }
+
+    /// Optional click handler invoked when the user clicks inside this gutter
+    /// column on `line_info` (e.g., fold/unfold toggle or breakpoint).
+    /// Return `true` to consume the click without moving the text cursor.
+    fn on_click(
+        &self,
+        _line_info: LineInfo,
+        _view: &mut EditorView,
+        _window: &mut Window,
+        _cx: &mut Context<EditorView>,
+    ) -> bool {
+        false
     }
 }
 

@@ -1427,6 +1427,14 @@ pub struct InteractiveRegion {
     pub bounds: Bounds<Pixels>,
 }
 
+/// Screen bounds of a clickable gutter cell (`Gutter::on_click`).
+#[derive(Clone, Copy, Debug)]
+pub struct GutterHit {
+    pub gutter_index: usize,
+    pub line_info: LineInfo,
+    pub bounds: Bounds<Pixels>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct HitTestResult {
     pub doc_offset: usize,
@@ -1447,6 +1455,8 @@ pub struct LayoutSnapshot {
     pub visual_rows: Vec<VisualRow>,
     /// Bounds of visible block widgets & floating tooltips.
     pub interactive_regions: Vec<InteractiveRegion>,
+    /// Bounds of visible gutter cells for [`Gutter::on_click`](crate::gutter::Gutter::on_click).
+    pub gutter_hits: Vec<GutterHit>,
 }
 
 impl LayoutSnapshot {
@@ -1496,6 +1506,7 @@ impl LayoutSnapshot {
             visible_lines,
             visual_rows,
             interactive_regions: Vec::new(),
+            gutter_hits: Vec::new(),
         }
     }
 
@@ -1504,6 +1515,14 @@ impl LayoutSnapshot {
         self.interactive_regions
             .iter()
             .any(|r| r.bounds.contains(&window_point))
+    }
+
+    /// Returns the [`GutterHit`] containing `window_point`, if any.
+    pub fn gutter_hit_at(&self, window_point: Point<Pixels>) -> Option<GutterHit> {
+        self.gutter_hits
+            .iter()
+            .copied()
+            .find(|h| h.bounds.contains(&window_point))
     }
 
     pub fn visible_line(&self, line_index: usize) -> Option<&VisibleLine> {

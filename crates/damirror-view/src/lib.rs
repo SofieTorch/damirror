@@ -29,8 +29,9 @@ pub use element::EditorElement;
 pub use gutter::{Gutter, GutterFacet, GutterMarker, gutter, line_numbers};
 pub use keymap::{CommandFn, KeyBinding, KeyPattern, KeymapFacet, keymap};
 pub use layout::{
-    CaretGeometry, HeightMap, HitTestResult, InteractiveRegion, LaidOutLine, LayoutSnapshot,
-    LineVisualRow, PreparedInlineWidget, RichSegment, RichVisualRow, VisibleLine, VisualRow,
+    CaretGeometry, GutterHit, HeightMap, HitTestResult, InteractiveRegion, LaidOutLine,
+    LayoutSnapshot, LineVisualRow, PreparedInlineWidget, RichSegment, RichVisualRow, VisibleLine,
+    VisualRow,
 };
 pub use overlay::{
     Panel, PanelFacet, PanelPosition, TooltipBuilder, TooltipFacet, TooltipSpec, panel, tooltip,

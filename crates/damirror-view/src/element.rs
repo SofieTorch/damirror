@@ -20,7 +20,7 @@ use gpui::{
 use crate::display_map::{BlockPlan, LineProjection, collect_inline_decorations};
 use crate::gutter::GutterFacet;
 use crate::layout::{
-    InteractiveRegion, LaidOutLine, LayoutSnapshot, RichSegment, VisibleLine,
+    GutterHit, InteractiveRegion, LaidOutLine, LayoutSnapshot, RichSegment, VisibleLine,
     collect_line_decorations, shape_line_auto,
 };
 use crate::overlay::TooltipFacet;
@@ -188,6 +188,7 @@ impl Element for EditorElement {
         let mut inline_widgets: Vec<AnyElement> = Vec::new();
         let mut block_widgets: Vec<AnyElement> = Vec::new();
         let mut interactive_regions: Vec<InteractiveRegion> = Vec::new();
+        let mut gutter_hits: Vec<GutterHit> = Vec::new();
 
         let active_line_idx = if is_focused {
             Some(doc.line_of_byte(state.selection().main().head))
@@ -218,6 +219,61 @@ impl Element for EditorElement {
                     });
                     block_widgets.push(elem);
                     rep_height = measured.height;
+                }
+
+                // Prepare gutter markers + hit targets for `rep.start_line` (e.g., fold `▸` chevron + line number).
+                if !gutters.is_empty() && rep_height > px(0.0) {
+                    let start_info = doc.line_info(rep.start_line);
+                    let is_active = active_line_idx == Some(rep.start_line);
+                    let y_top = content_origin.y + cur_y - scroll_y;
+                    let marker_h = rep_height.min(theme.line_height);
+                    let mut col_x = bounds.origin.x;
+                    for (g_idx, (g, &col_w)) in
+                        gutters.iter().zip(gutter_col_widths.iter()).enumerate()
+                    {
+                        gutter_hits.push(GutterHit {
+                            gutter_index: g_idx,
+                            line_info: start_info,
+                            bounds: Bounds::new(point(col_x, y_top), size(col_w, rep_height)),
+                        });
+                        if let Some(marker) = g.marker(&state, start_info, is_active, &theme)
+                            && !marker.text.is_empty()
+                        {
+                            let font_size = theme.font_size * 0.88;
+                            let run = TextRun {
+                                len: marker.text.len(),
+                                font: Font {
+                                    family: theme.font_family.clone(),
+                                    features: FontFeatures::default(),
+                                    fallbacks: None,
+                                    weight: marker.font_weight.unwrap_or(FontWeight::NORMAL),
+                                    style: FontStyle::Normal,
+                                },
+                                color: marker.color.unwrap_or(theme.gutter_foreground),
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            };
+                            let shaped = window.text_system().shape_line(
+                                marker.text,
+                                font_size,
+                                &[run],
+                                None,
+                            );
+                            let x_origin = if g.align_right() {
+                                col_x + (col_w - shaped.width - px(8.0)).max(px(4.0))
+                            } else {
+                                col_x + px(6.0)
+                            };
+                            gutter_cells.push(PreparedGutterCell {
+                                x_origin,
+                                y_top,
+                                line_height: marker_h,
+                                shaped,
+                            });
+                        }
+                        col_x += col_w;
+                    }
                 }
 
                 measured_heights.push((rep.start_line, rep_height));
@@ -305,7 +361,16 @@ impl Element for EditorElement {
                 let is_active = active_line_idx == Some(line_idx);
                 let row0 = &laid_out.rows()[0];
                 let mut col_x = bounds.origin.x;
-                for (g, &col_w) in gutters.iter().zip(gutter_col_widths.iter()) {
+                for (g_idx, (g, &col_w)) in gutters.iter().zip(gutter_col_widths.iter()).enumerate()
+                {
+                    gutter_hits.push(GutterHit {
+                        gutter_index: g_idx,
+                        line_info,
+                        bounds: Bounds::new(
+                            point(col_x, origin.y + row0.y_local_top),
+                            size(col_w, row0.height),
+                        ),
+                    });
                     if let Some(marker) = g.marker(&state, line_info, is_active, &theme)
                         && !marker.text.is_empty()
                     {
@@ -438,6 +503,7 @@ impl Element for EditorElement {
             }
         }
         snapshot.interactive_regions = interactive_regions;
+        snapshot.gutter_hits = gutter_hits;
 
         let total_content_height = self.view.update(cx, |view, cx| {
             let mut any_height_changed = false;
