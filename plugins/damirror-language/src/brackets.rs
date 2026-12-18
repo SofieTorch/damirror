@@ -155,8 +155,9 @@ fn next_char_at(doc: &Text, pos: usize) -> Option<char> {
     if pos >= doc.len_bytes() {
         return None;
     }
+    let pos = doc.floor_char_boundary(pos);
     let info = doc.line_info_at(pos);
-    let local = pos - info.from;
+    let local = pos.saturating_sub(info.from);
     let line = doc.line_text(info.index);
     if local < line.len() {
         line[local..].chars().next()
@@ -171,12 +172,16 @@ fn prev_char_before(doc: &Text, pos: usize) -> Option<char> {
     if pos == 0 {
         return None;
     }
+    let pos = doc.floor_char_boundary(pos.min(doc.len_bytes()));
     let info = doc.line_info_at(pos);
-    let local = pos - info.from;
+    let local = pos.saturating_sub(info.from);
     if local == 0 {
         return Some('\n');
     }
     let line = doc.line_text(info.index);
+    if local > line.len() {
+        return Some('\r');
+    }
     line[..local].chars().next_back()
 }
 
@@ -322,7 +327,14 @@ pub fn close_brackets() -> Extension {
             let next_ch = next_char_at(new_doc, to_b);
 
             // Skip over an already-present closing delimiter (`)`, `]`, `}`, `"`, `` ` ``).
-            if matches!(typed, ')' | ']' | '}' | '"' | '`') && next_ch == Some(typed) {
+            // For quotes (`"`, `` ` ``), avoid eating an opening quote directly before an identifier (`|"foo"`).
+            let quote_skip_ok = !matches!(typed, '"' | '`')
+                || !next_char_at(new_doc, to_b + 1)
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            if matches!(typed, ')' | ']' | '}' | '"' | '`')
+                && next_ch == Some(typed)
+                && quote_skip_ok
+            {
                 return Some(TransactionSpec::new().delete(to_b..to_b + 1).cursor(to_b));
             }
 
@@ -338,7 +350,9 @@ pub fn close_brackets() -> Extension {
         }
 
         // 2. Backspace inside an empty pair (`(|)`, `[|]`, `{|}`, `"|"`, `` `|` ``).
+        // Only fire when deleting from a collapsed caret (not when deleting a 1-char selection).
         if tr.is_user_event("delete.backward")
+            && tr.start_state().selection().main().is_empty()
             && to_a == from_a + 1
             && inserted.is_empty()
             && from_b == to_b

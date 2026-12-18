@@ -11,19 +11,17 @@ use std::sync::Arc;
 
 use damirror::{
     Compartment, CompletionKind, CompletionOption, CompletionResult, Decoration, EditorState,
-    EditorTheme, EditorView, Extension, LineStyle, MarkStyle, OpenSearch, Panel, PanelPosition,
-    Precedence, RangeEntry, RangeSet, StateField, StateFieldExt, Text, ThemeFacet, ThemeOverride,
-    Transaction, TransactionSpec, UserEvent, ViewPlugin, Viewport, Widget, autocomplete_ext,
-    basic_setup, bracket_matching, close_brackets, completion_source_fn,
-    highlight_selection_matches, panel, placeholder, scroll_past_end, search_ext, theme_override,
-    view_plugin,
+    EditorView, Extension, LineStyle, MarkStyle, OpenSearch, Panel, PanelPosition, Precedence,
+    RangeEntry, RangeSet, StateField, StateFieldExt, Text, ThemeFacet, ThemeOverride, Transaction,
+    TransactionSpec, UserEvent, ViewPlugin, Viewport, Widget, autocomplete_ext, basic_setup,
+    bracket_matching, close_brackets, completion_source_fn, highlight_selection_matches, panel,
+    placeholder, scroll_past_end, search_ext, theme_override, view_plugin,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Styled, Window, div, px, rgb, rgba,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Pixels, Window, px, rgb, rgba,
 };
 
-use crate::{MONO_FONT, PROSE_FONT};
+use crate::{MONO_FONT, PROSE_FONT, ui};
 
 #[derive(Clone, Debug)]
 struct ParsedFlashcard {
@@ -188,48 +186,19 @@ impl Widget for CheckboxWidget {
         let range = self.doc_range.clone();
         let editor = view.clone();
 
-        let (bg, border, fg, label) = if checked {
-            if self.is_dark {
-                (rgb(0xa6e3a1), rgb(0xa6e3a1), rgb(0x1e1e2e), "v")
-            } else {
-                (rgb(0x1a7f37), rgb(0x1a7f37), rgb(0xffffff), "v")
-            }
-        } else if self.is_dark {
-            (rgb(0x313244), rgb(0x6c7086), rgb(0xcdd6f4), " ")
-        } else {
-            (rgb(0xffffff), rgb(0x8c959f), rgb(0x24292f), " ")
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(18.0))
-            .h(px(18.0))
-            .mr(px(6.0))
-            .rounded(px(4.0))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .text_size(px(11.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(fg)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                cx.stop_propagation();
-                let replacement = if checked { "- [ ]" } else { "- [x]" };
-                let r = range.clone();
-                editor.update(cx, |v, cx| {
-                    let _ = v.dispatch(
-                        TransactionSpec::new()
-                            .replace(r, replacement)
-                            .user_event(UserEvent::input_type()),
-                        cx,
-                    );
-                });
-            })
-            .child(label)
-            .into_any_element()
+        ui::checkbox_widget_view(checked, self.is_dark, move |_, _window, cx| {
+            cx.stop_propagation();
+            let replacement = if checked { "- [ ]" } else { "- [x]" };
+            let r = range.clone();
+            editor.update(cx, |v, cx| {
+                let _ = v.dispatch(
+                    TransactionSpec::new()
+                        .replace(r, replacement)
+                        .user_event(UserEvent::input_type()),
+                    cx,
+                );
+            });
+        })
     }
 }
 
@@ -241,11 +210,11 @@ struct FlashcardBlockWidget {
 
 impl Widget for FlashcardBlockWidget {
     fn eq_key(&self) -> u64 {
-        self.card.id ^ ((self.flipped as u64) << 63)
+        self.card.id ^ ((self.flipped as u64) << 63) ^ ((self.is_dark as u64) << 62)
     }
 
     fn estimated_height(&self) -> Option<Pixels> {
-        Some(if self.flipped { px(138.0) } else { px(92.0) })
+        Some(if self.flipped { px(142.0) } else { px(94.0) })
     }
 
     fn to_element(
@@ -257,136 +226,37 @@ impl Widget for FlashcardBlockWidget {
     ) -> AnyElement {
         let card_id = self.card.id;
         let edit_pos = self.card.doc_range.start;
-        let flipped = self.flipped;
         let editor_for_flip = view.clone();
         let editor_for_edit = view.clone();
 
-        let (card_bg, card_border, q_color, a_bg, a_color, btn_bg, btn_fg) = if self.is_dark {
-            (
-                rgb(0x24273a),
-                rgb(0x494d64),
-                rgb(0xcad3f5),
-                rgb(0x1e2030),
-                rgb(0xa6da95),
-                rgb(0x363a4f),
-                rgb(0xcad3f5),
-            )
-        } else {
-            (
-                rgb(0xffffff),
-                rgb(0xd0d7de),
-                rgb(0x1f2328),
-                rgb(0xf6f8fa),
-                rgb(0x1a7f37),
-                rgb(0xebf0f4),
-                rgb(0x24292f),
-            )
-        };
-
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .my(px(6.0))
-            .p(px(14.0))
-            .gap(px(8.0))
-            .rounded(px(10.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(card_border)
-            .font_family(PROSE_FONT)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(0xcba6f733))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xcba6f7))
-                            .child("FLASHCARD"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(btn_bg)
-                                    .text_size(px(12.0))
-                                    .text_color(btn_fg)
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                                        cx.stop_propagation();
-                                        editor_for_flip.update(cx, |v, cx| {
-                                            let _ = v.dispatch(
-                                                TransactionSpec::new()
-                                                    .effect(ToggleFlashcardFlip(card_id)),
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .child(if flipped { "Hide Answer" } else { "Flip Card" }),
-                            )
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(card_border)
-                                    .text_size(px(12.0))
-                                    .text_color(btn_fg)
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let fh = editor_for_edit.read(cx).focus_handle().clone();
-                                        window.focus(&fh, cx);
-                                        editor_for_edit.update(cx, |v, cx| {
-                                            let _ = v.dispatch(
-                                                TransactionSpec::new()
-                                                    .cursor(edit_pos)
-                                                    .scroll_into_view(true),
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .child("Edit Source"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(q_color)
-                    .child(self.card.question.clone()),
-            );
-
-        if flipped {
-            card = card.child(
-                div()
-                    .p(px(10.0))
-                    .rounded(px(6.0))
-                    .bg(a_bg)
-                    .border_l_2()
-                    .border_color(rgb(0xa6e3a1))
-                    .text_size(px(14.0))
-                    .text_color(a_color)
-                    .child(self.card.answer.clone()),
-            );
-        }
-
-        card.into_any_element()
+        ui::flashcard_widget_view(
+            self.card.question.clone(),
+            self.card.answer.clone(),
+            self.flipped,
+            self.is_dark,
+            move |_, _window, cx| {
+                cx.stop_propagation();
+                editor_for_flip.update(cx, |v, cx| {
+                    let _ = v.dispatch(
+                        TransactionSpec::new().effect(ToggleFlashcardFlip(card_id)),
+                        cx,
+                    );
+                });
+            },
+            move |_, window, cx| {
+                cx.stop_propagation();
+                let fh = editor_for_edit.read(cx).focus_handle().clone();
+                window.focus(&fh, cx);
+                editor_for_edit.update(cx, |v, cx| {
+                    let _ = v.dispatch(
+                        TransactionSpec::new()
+                            .cursor(edit_pos)
+                            .scroll_into_view(true),
+                        cx,
+                    );
+                });
+            },
+        )
     }
 }
 
@@ -962,50 +832,19 @@ impl Panel for StudyDeckPanel {
             .unwrap_or_default();
         let ed = view.clone();
 
-        let (bg, fg, border, btn_bg) = if is_dark {
-            (rgb(0x181825), rgb(0xbac2de), rgb(0x313244), rgb(0x313244))
-        } else {
-            (rgb(0xf0f0f3), rgb(0x24292f), rgb(0xd0d7de), rgb(0xe2e8f0))
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(14.0))
-            .py(px(6.0))
-            .bg(bg)
-            .border_t_1()
-            .border_color(border)
-            .font_family(PROSE_FONT)
-            .text_size(px(12.0))
-            .text_color(fg)
-            .child(format!(
-                "Study Deck: {} cards ({} flipped) · Tasks: {}/{} · Type `/` for menu · Mod+F find · Mod+D multi-cursor",
-                study.flashcards.len(),
-                study.flipped.len(),
-                study.tasks_done,
-                study.tasks_total,
-            ))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(2.0))
-                    .rounded(px(5.0))
-                    .bg(btn_bg)
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                        cx.stop_propagation();
-                        ed.update(cx, |v, cx| {
-                            let _ = v.dispatch(
-                                TransactionSpec::new().effect(FlipAllFlashcards),
-                                cx,
-                            );
-                        });
-                    })
-                    .child("Flip All"),
-            )
-            .into_any_element()
+        ui::study_deck_panel_view(
+            is_dark,
+            study.flashcards.len(),
+            study.flipped.len(),
+            study.tasks_done,
+            study.tasks_total,
+            move |_, _window, cx| {
+                cx.stop_propagation();
+                ed.update(cx, |v, cx| {
+                    let _ = v.dispatch(TransactionSpec::new().effect(FlipAllFlashcards), cx);
+                });
+            },
+        )
     }
 }
 
@@ -1064,7 +903,7 @@ impl TypstStudioTab {
                 StateFieldExt::new(StudyDocField),
                 panel(StudyDeckPanel),
                 palette_slot.of(theme_override(ThemeOverride::colors_from(
-                    &EditorTheme::dark(),
+                    &ui::native_editor_theme(true),
                 ))),
                 theme_override(
                     ThemeOverride::new()
@@ -1100,11 +939,7 @@ impl TypstStudioTab {
     }
 
     pub(crate) fn set_dark<V>(&self, is_dark: bool, cx: &mut Context<V>) {
-        let base = if is_dark {
-            EditorTheme::dark()
-        } else {
-            EditorTheme::light()
-        };
+        let base = ui::native_editor_theme(is_dark);
         let eff = self
             .palette_slot
             .reconfigure(theme_override(ThemeOverride::colors_from(&base)));

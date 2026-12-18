@@ -9,6 +9,7 @@ members = [
     "plugins/damirror-search",
     "plugins/damirror-language",
     "plugins/damirror-lint",
+    "tools/e2e-inspector",
 ]
 exclude = ["website/demo-wasm"]
 

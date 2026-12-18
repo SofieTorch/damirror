@@ -32,7 +32,7 @@ use damirror::{
     auto_indent, basic_setup, bracket_matching, close_brackets,
     code_folding, lint_ext, rust_language, search_ext, theme,
 };
-use gpui::{Context, Entity, IntoElement, Render, Styled, Window};
+use gpui::{AppContext, Context, Entity, IntoElement, Render, Styled, Window};
 
 struct CodePane {
     editor: Entity<EditorView>,

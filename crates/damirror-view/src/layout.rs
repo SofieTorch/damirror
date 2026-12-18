@@ -101,20 +101,65 @@ impl HeightMap {
             }
         });
 
-        for (old_start, old_end, new_span) in line_splices.into_iter().rev() {
+        let mut line_count_changed = self.heights.len() != new_count;
+        for &(old_start, old_end, new_span) in &line_splices {
             let old_span = old_end - old_start + 1;
-            if old_span == 1 && new_span == 1 {
-                continue;
+            if old_span != new_span {
+                line_count_changed = true;
+                break;
             }
-            if old_span == 1 && new_span > 1 {
-                let insert_at = (old_start + 1).min(self.heights.len());
-                self.heights
-                    .splice(insert_at..insert_at, std::iter::repeat_n(h, new_span - 1));
-            } else {
-                let end_excl = (old_end + 1).min(self.heights.len());
-                self.heights
-                    .splice(old_start..end_excl, std::iter::repeat_n(h, new_span));
+        }
+        // Fast path for same-line edits (99% of typing): no line indices shifted and
+        // measured heights remain valid, so skip the O(N) Fenwick tree rebuild completely.
+        if !line_count_changed {
+            return;
+        }
+
+        if line_splices.len() <= 2 {
+            for (old_start, old_end, new_span) in line_splices.into_iter().rev() {
+                let old_span = old_end - old_start + 1;
+                if old_span == 1 && new_span == 1 {
+                    continue;
+                }
+                if old_span == 1 && new_span > 1 {
+                    let insert_at = (old_start + 1).min(self.heights.len());
+                    self.heights
+                        .splice(insert_at..insert_at, std::iter::repeat_n(h, new_span - 1));
+                } else {
+                    let end_excl = (old_end + 1).min(self.heights.len());
+                    self.heights
+                        .splice(old_start..end_excl, std::iter::repeat_n(h, new_span));
+                }
             }
+        } else {
+            // Single-pass O(N) rebuild for large multi-cursor / batch line edits.
+            let mut next_heights = Vec::with_capacity(new_count);
+            let mut cursor = 0usize;
+            for (old_start, old_end, new_span) in line_splices {
+                let old_span = old_end - old_start + 1;
+                if old_span == 1 && new_span == 1 {
+                    continue;
+                }
+                if old_span == 1 && new_span > 1 {
+                    let keep_end = (old_start + 1).min(self.heights.len());
+                    if cursor < keep_end {
+                        next_heights.extend_from_slice(&self.heights[cursor..keep_end]);
+                        cursor = keep_end;
+                    }
+                    next_heights.extend(std::iter::repeat_n(h, new_span - 1));
+                } else {
+                    let prefix_end = old_start.min(self.heights.len());
+                    if cursor < prefix_end {
+                        next_heights.extend_from_slice(&self.heights[cursor..prefix_end]);
+                    }
+                    next_heights.extend(std::iter::repeat_n(h, new_span));
+                    cursor = (old_end + 1).min(self.heights.len());
+                }
+            }
+            if cursor < self.heights.len() {
+                next_heights.extend_from_slice(&self.heights[cursor..]);
+            }
+            self.heights = next_heights;
         }
 
         if self.heights.len() != new_count {
@@ -644,7 +689,7 @@ fn snap_local_to_grapheme(
     }
     let prev_local = prev.saturating_sub(line_from).max(row_range.start);
     let next_local = next.saturating_sub(line_from).min(row_range.end);
-    if local_byte - prev_local <= next_local - local_byte {
+    if local_byte.saturating_sub(prev_local) <= next_local.saturating_sub(local_byte) {
         prev_local
     } else {
         next_local
@@ -729,7 +774,9 @@ pub fn collect_line_decorations(
     let mut line_style = LineStyle::default();
     let mut marks = Vec::new();
 
-    for set in decorations {
+    // Iterate in reverse so higher-precedence decoration sets (at the front of `decorations`)
+    // are merged last and override lower-precedence styles.
+    for set in decorations.iter().rev() {
         for entry in set.iter_between(line_info.from, line_info.to) {
             match &entry.value {
                 Decoration::Line(ls) => {
@@ -776,12 +823,15 @@ pub fn build_text_runs(
     cuts.push(0);
     cuts.push(len);
 
-    for (range, _) in marks {
+    // Pre-clamp marks and sort start events by `(start, orig_idx)` for sweep-line evaluation.
+    let mut clamped_marks: Vec<(usize, usize, usize)> = Vec::with_capacity(marks.len());
+    for (idx, (range, _)) in marks.iter().enumerate() {
         let a = snap_to_char_boundary(line_text, range.start.min(len));
         let b = snap_to_char_boundary(line_text, range.end.min(len));
         if a < b {
             cuts.push(a);
             cuts.push(b);
+            clamped_marks.push((a, b, idx));
         }
     }
     if let Some(ime) = &ime_local_range {
@@ -795,13 +845,27 @@ pub fn build_text_runs(
 
     cuts.sort_unstable();
     cuts.dedup();
+    clamped_marks.sort_unstable_by_key(|&(a, _, idx)| (a, idx));
 
     let mut runs = Vec::with_capacity(cuts.len().saturating_sub(1));
+    let mut active: Vec<(usize, usize)> = Vec::new(); // `(orig_idx, end)` kept sorted by `orig_idx`
+    let mut next_mark = 0usize;
+
     for win in cuts.windows(2) {
         let (a, b) = (win[0], win[1]);
         if a >= b {
             continue;
         }
+        active.retain(|&(_, end)| end > a);
+        while next_mark < clamped_marks.len() && clamped_marks[next_mark].0 <= a {
+            let (_, end, orig_idx) = clamped_marks[next_mark];
+            next_mark += 1;
+            if end > a {
+                let ins_at = active.partition_point(|&(oi, _)| oi < orig_idx);
+                active.insert(ins_at, (orig_idx, end));
+            }
+        }
+
         let mut font = Font {
             family: base_family.clone(),
             features: FontFeatures::default(),
@@ -814,29 +878,28 @@ pub fn build_text_runs(
         let mut underline = None;
         let mut strikethrough = None;
 
-        for (range, ms) in marks {
-            if range.start <= a && range.end >= b {
-                if let Some(c) = ms.color {
-                    color = c;
-                }
-                if let Some(bg) = ms.background_color {
-                    background_color = Some(bg);
-                }
-                if let Some(w) = ms.font_weight {
-                    font.weight = w;
-                }
-                if let Some(st) = ms.font_style {
-                    font.style = st;
-                }
-                if let Some(fam) = &ms.font_family {
-                    font.family = fam.clone();
-                }
-                if let Some(u) = ms.underline {
-                    underline = Some(u);
-                }
-                if let Some(s) = ms.strikethrough {
-                    strikethrough = Some(s);
-                }
+        for &(orig_idx, _) in &active {
+            let ms = marks[orig_idx].1;
+            if let Some(c) = ms.color {
+                color = c;
+            }
+            if let Some(bg) = ms.background_color {
+                background_color = Some(bg);
+            }
+            if let Some(w) = ms.font_weight {
+                font.weight = w;
+            }
+            if let Some(st) = ms.font_style {
+                font.style = st;
+            }
+            if let Some(fam) = &ms.font_family {
+                font.family = fam.clone();
+            }
+            if let Some(u) = ms.underline {
+                underline = Some(u);
+            }
+            if let Some(s) = ms.strikethrough {
+                strikethrough = Some(s);
             }
         }
 

@@ -11,16 +11,18 @@ use damirror::{
     Affinity, AtomicRanges, CloseSearch, CompletionField, CompletionKind, CompletionOption,
     CompletionResult, Decoration, EditorSelection, EditorState, EditorTheme, EditorView, Gutter,
     GutterMarker, KeyBinding, LineInfo, LineStyle, MoveCompletionSelection, OpenSearch, Panel,
-    PanelPosition, RangeEntry, RangeSet, SearchField, SearchQuery, SetSearchQuery, TransactionSpec,
-    UserEvent, ViewPlugin, Viewport, Widget, accept_completion_spec, autocomplete_ext, basic_setup,
-    completion_source_fn, decorations, delete_backward_with_decorations_spec, facet_of,
-    find_all_matches, gutter, keymap, move_horizontal_with_decorations_spec, on_editor_mouse_down,
-    panel, search_ext, skip_atomic_ranges, theme, view::cursor::visual_line_range_at, view_plugin,
+    PanelPosition, RangeEntry, RangeSet, SearchField, SearchQuery, SetSearchQuery, TooltipSpec,
+    TransactionSpec, UserEvent, ViewPlugin, Viewport, Widget, accept_completion_spec,
+    autocomplete_ext, basic_setup, completion_source_fn, decorations,
+    delete_backward_with_decorations_spec, facet_of, find_all_matches, gutter, keymap,
+    move_horizontal_with_decorations_spec, on_editor_mouse_down, panel, search_ext,
+    set_hover_tooltip_spec, skip_atomic_ranges, theme, view::cursor::visual_line_range_at,
+    view_plugin,
 };
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, Bounds, Entity, FontWeight, IntoElement,
-    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    PlatformInput, Styled, Window, WindowBounds, WindowOptions, div, point, px, rgb, size,
+    KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    Pixels, PlatformInput, Styled, Window, WindowBounds, WindowOptions, div, point, px, rgb, size,
 };
 
 fn draw_frame(win: AnyWindowHandle, cx: &mut gpui::AsyncApp) {
@@ -630,6 +632,111 @@ Body line directly beneath the heading.
                     );
                 })
                 .unwrap();
+            }
+
+            // -----------------------------------------------------------------
+            // REG-014: Async pushed hover tooltips (`set_hover_tooltip_spec`) &
+            // `Mod--` keybinding work cleanly in real GPUI frames.
+            // -----------------------------------------------------------------
+            {
+                let zoom_out_hits = Arc::new(AtomicUsize::new(0));
+                let zoom_out_cb = Arc::clone(&zoom_out_hits);
+
+                win.update(cx, |view, window, cx| {
+                    view.set_state(
+                        EditorState::create(
+                            "hover_symbol_here",
+                            (
+                                basic_setup(),
+                                keymap([KeyBinding::new("Mod--", move |_, _, _| {
+                                    zoom_out_cb.fetch_add(1, Ordering::SeqCst);
+                                    true
+                                })]),
+                            ),
+                        ),
+                        cx,
+                    );
+                    view.focus(window, cx);
+                })
+                .unwrap();
+                draw_frame(win.into(), cx);
+
+                // Hover over text via MouseMoveEvent and push an async LSP-style hover tooltip!
+                let hover_pt = win
+                    .update(cx, |view, _, _| {
+                        let snap = view.layout_snapshot().expect("snapshot ready");
+                        point(
+                            snap.content_origin.x + px(30.0),
+                            snap.content_origin.y + px(8.0),
+                        )
+                    })
+                    .unwrap();
+
+                cx.update_window(win.into(), |_, window, cx| {
+                    let _ = window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: hover_pt,
+                            pressed_button: None,
+                            modifiers: Modifiers::default(),
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+
+                let hovered_offset = win
+                    .update(cx, |view, _, cx| {
+                        let pos = view.hover_pos().expect("hover_pos populated on mouse move");
+                        let _ = view.dispatch(
+                            set_hover_tooltip_spec(TooltipSpec::below(pos, |_, _, _, _| {
+                                div()
+                                    .w(px(140.0))
+                                    .h(px(28.0))
+                                    .bg(rgb(0x1e1e2e))
+                                    .child("LSP hover doc")
+                                    .into_any_element()
+                            })),
+                            cx,
+                        );
+                        pos
+                    })
+                    .unwrap();
+                draw_frame(win.into(), cx);
+
+                win.update(cx, |view, _, cx| {
+                    let snap = view.layout_snapshot().expect("snapshot with pushed hover");
+                    assert!(
+                        snap.interactive_regions.iter().any(|r| {
+                            r.doc_range == (hovered_offset..hovered_offset)
+                                && r.bounds.size.width >= px(130.0)
+                        }),
+                        "pushed hover tooltip must lay out into interactive_regions"
+                    );
+                    // Editing the document automatically clears stale pushed hover tooltips.
+                    let _ = view.dispatch(TransactionSpec::new().insert(0, "x"), cx);
+                    assert!(view.pushed_hover_tooltip().is_none());
+                })
+                .unwrap();
+
+                // Verify `Mod--` dispatches cleanly!
+                let mod_minus = PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers: Modifiers {
+                            platform: cfg!(target_os = "macos"),
+                            control: !cfg!(target_os = "macos"),
+                            ..Default::default()
+                        },
+                        key: "-".into(),
+                        key_char: Some("-".into()),
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                cx.update_window(win.into(), |_, window, cx| {
+                    let _ = window.dispatch_event(mod_minus, cx);
+                })
+                .unwrap();
+                assert_eq!(zoom_out_hits.load(Ordering::SeqCst), 1);
             }
 
             cx.update(|cx| cx.quit());

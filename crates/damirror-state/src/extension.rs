@@ -244,21 +244,27 @@ pub(crate) struct FacetSource {
 pub(crate) struct FacetPlan {
     pub combine: CombineFn,
     pub sources: Vec<FacetSource>,
+    pub has_dynamic: bool,
 }
 
 /// Resolved, flattened extension configuration attached to an [`EditorState`](crate::state::EditorState).
 #[derive(Clone)]
 pub(crate) struct Configuration {
     pub root: Extension,
+    /// Only explicitly applied `Compartment::reconfigure` overrides (never implicit defaults).
+    pub overrides: HashMap<u64, Extension>,
+    /// Resolved active extension for every compartment currently mounted in `root`.
     pub compartments: HashMap<u64, Extension>,
     /// StateFields sorted in topological dependency order.
     pub fields: Vec<ErasedStateField>,
     pub facets: HashMap<TypeId, FacetPlan>,
+    /// Fields that dynamically contribute to at least one facet.
+    pub dynamic_provider_fields: HashSet<FieldId>,
     pub view_data: Vec<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Configuration {
-    pub fn resolve(root: Extension, compartment_overrides: HashMap<u64, Extension>) -> Self {
+    pub fn resolve(root: Extension, mut compartment_overrides: HashMap<u64, Extension>) -> Self {
         let mut collector = Collector {
             overrides: &compartment_overrides,
             active_compartments: HashMap::new(),
@@ -271,63 +277,129 @@ impl Configuration {
 
         collector.visit(&root, Precedence::Default);
 
-        // Sort all facet sources stably by `(precedence, order)`.
-        for plan in collector.facets.values_mut() {
+        let Collector {
+            active_compartments,
+            fields_in_order,
+            mut facets,
+            mut view_data,
+            ..
+        } = collector;
+
+        // Prune overrides for compartments that are no longer mounted in the resolved tree.
+        compartment_overrides.retain(|id, _| active_compartments.contains_key(id));
+
+        // Sort all facet sources stably by `(precedence, order)` and record dynamic providers.
+        let mut dynamic_provider_fields = HashSet::new();
+        for plan in facets.values_mut() {
             plan.sources.sort_by_key(|s| (s.precedence, s.order));
+            plan.has_dynamic = plan.sources.iter().any(|s| {
+                if let FacetSourceKind::Dynamic(p) = &s.kind {
+                    dynamic_provider_fields.insert(p.field_id);
+                    true
+                } else {
+                    false
+                }
+            });
         }
 
         // Sort view_data stably by `(precedence, order)`.
-        collector
-            .view_data
-            .sort_by_key(|(prec, ord, _)| (*prec, *ord));
-        let view_data = collector.view_data.into_iter().map(|(_, _, d)| d).collect();
+        view_data.sort_by_key(|(prec, ord, _)| (*prec, *ord));
+        let view_data = view_data.into_iter().map(|(_, _, d)| d).collect();
 
         // Topologically sort StateFields based on explicit `dependencies`.
-        let fields = topo_sort_fields(collector.fields_in_order);
+        let fields = topo_sort_fields(fields_in_order);
 
         Self {
             root,
-            compartments: collector.active_compartments,
+            overrides: compartment_overrides,
+            compartments: active_compartments,
             fields,
-            facets: collector.facets,
+            facets,
+            dynamic_provider_fields,
             view_data,
         }
     }
 
+    fn evaluate_plan(
+        plan: &FacetPlan,
+        field_values: &HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
+        fallback_fields: Option<&HashMap<FieldId, Arc<dyn Any + Send + Sync>>>,
+        static_only: bool,
+    ) -> Arc<dyn Any + Send + Sync> {
+        let mut owned_inputs: Vec<Arc<dyn Any + Send + Sync>> = Vec::new();
+        for source in &plan.sources {
+            match &source.kind {
+                FacetSourceKind::Static(val) => owned_inputs.push(Arc::clone(val)),
+                FacetSourceKind::Dynamic(provider) => {
+                    if !static_only
+                        && let Some(field_val) = field_values
+                            .get(&provider.field_id)
+                            .or_else(|| fallback_fields.and_then(|fb| fb.get(&provider.field_id)))
+                    {
+                        owned_inputs.extend((provider.extract)(field_val.as_ref()));
+                    }
+                }
+            }
+        }
+        let refs: Vec<&dyn Any> = owned_inputs
+            .iter()
+            .map(|a| a.as_ref() as &dyn Any)
+            .collect();
+        (plan.combine)(&refs)
+    }
+
     /// Recomputes all facets using `field_values`.
     ///
-    /// If `static_only` is `true`, dynamic `StateField` providers are skipped
-    /// (used during initial `StateField::create` bootstrapping).
+    /// If `static_only` is `true`, dynamic `StateField` providers are skipped.
     pub fn evaluate_facets(
         &self,
         field_values: &HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
         static_only: bool,
     ) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
         let mut outputs = HashMap::with_capacity(self.facets.len());
-
         for (&facet_id, plan) in &self.facets {
-            let mut owned_inputs: Vec<Arc<dyn Any + Send + Sync>> = Vec::new();
-            for source in &plan.sources {
-                match &source.kind {
-                    FacetSourceKind::Static(val) => owned_inputs.push(Arc::clone(val)),
-                    FacetSourceKind::Dynamic(provider) => {
-                        if !static_only
-                            && let Some(field_val) = field_values.get(&provider.field_id)
-                        {
-                            owned_inputs.extend((provider.extract)(field_val.as_ref()));
-                        }
-                    }
-                }
-            }
-            let refs: Vec<&dyn Any> = owned_inputs
-                .iter()
-                .map(|a| a.as_ref() as &dyn Any)
-                .collect();
-            let combined = (plan.combine)(&refs);
-            outputs.insert(facet_id, combined);
+            outputs.insert(
+                facet_id,
+                Self::evaluate_plan(plan, field_values, None, static_only),
+            );
         }
-
         outputs
+    }
+
+    /// Recomputes only facets that have dynamic `StateField` providers, reusing
+    /// cached `Arc` outputs from `prev_facets` for all purely static facets.
+    pub fn evaluate_dynamic_facets(
+        &self,
+        prev_facets: &HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+        field_values: &HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
+    ) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
+        let mut outputs = prev_facets.clone();
+        for (&facet_id, plan) in &self.facets {
+            if plan.has_dynamic {
+                outputs.insert(
+                    facet_id,
+                    Self::evaluate_plan(plan, field_values, None, false),
+                );
+            }
+        }
+        outputs
+    }
+
+    /// Evaluates a single [`Facet`] on demand against `field_values` (with an optional
+    /// fallback map for fields not yet updated during a transaction).
+    pub fn evaluate_single_facet<F: Facet>(
+        &self,
+        field_values: &HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
+        fallback_fields: Option<&HashMap<FieldId, Arc<dyn Any + Send + Sync>>>,
+    ) -> Arc<F::Output> {
+        if let Some(plan) = self.facets.get(&TypeId::of::<F>()) {
+            let combined = Self::evaluate_plan(plan, field_values, fallback_fields, false);
+            combined
+                .downcast::<F::Output>()
+                .expect("facet output TypeId mismatch")
+        } else {
+            Arc::new(F::combine(&[]))
+        }
     }
 }
 
@@ -359,6 +431,7 @@ impl<'a> Collector<'a> {
                     .or_insert_with(|| FacetPlan {
                         combine: input.combine,
                         sources: Vec::new(),
+                        has_dynamic: false,
                     });
                 plan.sources.push(FacetSource {
                     precedence: prec,
@@ -374,6 +447,7 @@ impl<'a> Collector<'a> {
                     .or_insert_with(|| FacetPlan {
                         combine: provider.combine,
                         sources: Vec::new(),
+                        has_dynamic: false,
                     });
                 plan.sources.push(FacetSource {
                     precedence: prec,
@@ -392,6 +466,7 @@ impl<'a> Collector<'a> {
                                 .or_insert_with(|| FacetPlan {
                                     combine: provider.combine,
                                     sources: Vec::new(),
+                                    has_dynamic: false,
                                 });
                         plan.sources.push(FacetSource {
                             precedence: prec,

@@ -27,12 +27,13 @@ pub use folding::{
     foldable_range, unfold_all, unfold_code,
 };
 pub use highlight::{
-    HighlightStyle, HighlightStyleFacet, HighlightTag, SyntaxField, SyntaxProvider, Token,
-    highlight_style, language, language_fn,
+    ClearSyntax, HighlightStyle, HighlightStyleFacet, HighlightTag, ParseOutput, SetSyntax,
+    SyntaxField, SyntaxProvider, SyntaxProviderFacet, Token, async_language, highlight_style,
+    language, language_fn, set_syntax_spec,
 };
 pub use indent::{
-    DefaultIndentService, IndentService, IndentServiceFacet, auto_indent, get_indentation,
-    indent_line_spec, indent_service, indent_service_fn,
+    DefaultIndentService, IndentContext, IndentService, IndentServiceFacet, auto_indent,
+    get_indentation, indent_line_spec, indent_service, indent_service_fn,
 };
 pub use languages::{RustTokenizer, TypstTokenizer, rust_language, typst_language};
 pub use tree::{NodeId, SyntaxNode, SyntaxTree, SyntaxTreeBuilder, SyntaxTreeField, syntax_tree};
@@ -350,16 +351,166 @@ fn demo(x: usize) {
             Some(0)
         );
 
-        // Custom IndentService overrides DefaultIndentService cleanly.
-        let custom = EditorState::create(
-            "line0\nline1",
-            (indent_service_fn(|_, _| Some(6)), auto_indent()),
+        // Custom IndentService overrides DefaultIndentService cleanly AND receives the new
+        // post-Enter document & line_start on Enter!
+        let custom = EditorState::create_with_selection(
+            "fn f():",
+            EditorSelection::cursor(7),
+            (
+                indent_service_fn(|ctx| {
+                    // Verify ctx points at the newly created line (line 1, byte 8) in post-Enter doc!
+                    if ctx.line_index == 1
+                        && ctx.line_start == 8
+                        && ctx.prev_line_text().is_some_and(|l| l.ends_with(':'))
+                    {
+                        Some(6)
+                    } else {
+                        Some(2)
+                    }
+                }),
+                auto_indent(),
+            ),
         );
-        assert_eq!(get_indentation(&custom, 6), Some(6));
-        let reindented = custom
-            .update(indent_line_spec(&custom, 1).unwrap())
+        let after_enter = custom
+            .update(
+                TransactionSpec::new()
+                    .insert(7, "\n")
+                    .cursor(8)
+                    .user_event(UserEvent::input_type()),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(after_enter.doc().to_string(), "fn f():\n      ");
+        assert_eq!(after_enter.selection().main().head, 14);
+        assert_eq!(get_indentation(&after_enter, 8), Some(6));
+
+        let custom_reindent = EditorState::create(
+            "line0\nline1",
+            (indent_service_fn(|_| Some(6)), auto_indent()),
+        );
+        let reindented = custom_reindent
+            .update(indent_line_spec(&custom_reindent, 1).unwrap())
             .unwrap()
             .into_state();
         assert_eq!(reindented.doc().to_string(), "line0\n      line1");
+    }
+
+    #[test]
+    fn custom_highlight_tags_support_hierarchical_dotted_fallback() {
+        use damirror_view::MarkStyle;
+        use gpui::rgb;
+
+        let palette = HighlightStyle::catppuccin_mocha()
+            .with_custom("rust.lifetime", MarkStyle::color(rgb(0xf5c2e7).into()));
+
+        // Exact custom match
+        assert!(
+            palette
+                .get(&HighlightTag::custom("rust.lifetime"))
+                .is_some()
+        );
+        // Hierarchical dotted fallback -> `"function.method.async"` -> `"function"` -> built-in `FunctionName`
+        assert!(std::ptr::eq(
+            palette
+                .get(&HighlightTag::custom("function.method.async"))
+                .unwrap(),
+            palette.get(&HighlightTag::FunctionName).unwrap(),
+        ));
+        // Hierarchical fallback to custom parent -> `"rust.lifetime.static"` -> `"rust.lifetime"`
+        assert!(std::ptr::eq(
+            palette
+                .get(&HighlightTag::custom("rust.lifetime.static"))
+                .unwrap(),
+            palette.get(&HighlightTag::custom("rust.lifetime")).unwrap(),
+        ));
+    }
+
+    #[test]
+    fn incremental_provider_and_async_pushed_syntax_remap_across_edits() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingIncrementalProvider(Arc<AtomicUsize>);
+        impl SyntaxProvider for CountingIncrementalProvider {
+            fn tokenize(&self, doc: &Text) -> Vec<Token> {
+                vec![Token::new(0..doc.len_bytes(), HighlightTag::Keyword)]
+            }
+            fn parse_incremental(
+                &self,
+                old_doc: &Text,
+                new_doc: &Text,
+                changes: &damirror_state::ChangeSet,
+                old_tokens: &[Token],
+                old_tree: &SyntaxTree,
+            ) -> ParseOutput {
+                assert!(!changes.is_empty());
+                assert_ne!(old_doc.len_bytes(), new_doc.len_bytes());
+                assert!(!old_tokens.is_empty());
+                assert!(!old_tree.is_empty());
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let tokens = self.tokenize(new_doc);
+                let tree = self.parse_tree(new_doc, &tokens);
+                ParseOutput { tokens, tree }
+            }
+        }
+
+        let inc_calls = Arc::new(AtomicUsize::new(0));
+        let state = EditorState::create(
+            "fn a() {}",
+            language(CountingIncrementalProvider(Arc::clone(&inc_calls))),
+        );
+        assert_eq!(inc_calls.load(Ordering::SeqCst), 0);
+
+        let edited = state
+            .update(TransactionSpec::new().insert(0, "pub "))
+            .unwrap()
+            .into_state();
+        assert_eq!(inc_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(edited.field::<SyntaxField>().len(), 1);
+
+        // Async / off-UI-thread pushed syntax (`async_language` + `set_syntax_spec`)
+        let async_state = EditorState::create("let value = 1;", async_language());
+        assert!(async_state.field::<SyntaxField>().is_empty());
+
+        let pushed = async_state
+            .update(set_syntax_spec(
+                [Token::new(4..9, HighlightTag::custom("variable.local"))],
+                None,
+            ))
+            .unwrap()
+            .into_state();
+        assert_eq!(pushed.field::<SyntaxField>()[0].range, 4..9);
+
+        // User types 6 bytes before `value` while background parser is busy -> token remaps to 10..15!
+        let typed = pushed
+            .update(TransactionSpec::new().insert(0, "/*a*/ "))
+            .unwrap()
+            .into_state();
+        assert_eq!(typed.field::<SyntaxField>()[0].range, 10..15);
+    }
+
+    #[test]
+    fn default_tree_builder_scales_linearly_on_large_document() {
+        // 2,000 lines (~150,000 chars) packed with strings, comments, and braces.
+        let mut big = String::with_capacity(160_000);
+        for i in 0..2000 {
+            big.push_str(&format!(
+                "fn f{i}() {{ let s = \"{{not_a_brace_{i}}}\"; /* comment {{}} */ let x = {i}; }}\n"
+            ));
+        }
+        let doc = Text::from(big);
+        let tokens = RustTokenizer.tokenize(&doc);
+
+        let started = std::time::Instant::now();
+        let tree = SyntaxTree::from_tokens_and_delimiters(&doc, &tokens);
+        let elapsed = started.elapsed();
+
+        assert!(tree.len() > 2000);
+        assert!(
+            elapsed.as_millis() < 500,
+            "O(N) tree build took {:?} on {} bytes",
+            elapsed,
+            doc.len_bytes()
+        );
     }
 }

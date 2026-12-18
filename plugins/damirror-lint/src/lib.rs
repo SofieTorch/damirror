@@ -155,4 +155,48 @@ mod tests {
         assert!(!closed.field::<LintField>().panel_open);
         assert!(closed.facet::<PanelFacet>().is_empty());
     }
+
+    #[test]
+    fn compartment_swap_runs_new_linter_immediately_without_stale_results() {
+        use damirror_state::{Compartment, Extension};
+
+        let slot = Compartment::new();
+        let linter_a = linter_fn(|doc| {
+            doc.to_string()
+                .find("ALPHA")
+                .map(|i| vec![Diagnostic::warning(i..i + 5, "from A")])
+                .unwrap_or_default()
+        });
+        let linter_b = linter_fn(|doc| {
+            doc.to_string()
+                .find("BETA")
+                .map(|i| vec![Diagnostic::error(i..i + 4, "from B")])
+                .unwrap_or_default()
+        });
+
+        let state = EditorState::create("ALPHA BETA", (lint(), slot.of(linter_a)));
+        assert_eq!(state.field::<LintField>().diagnostics().len(), 1);
+        assert_eq!(
+            state.field::<LintField>().diagnostics()[0].message,
+            "from A"
+        );
+
+        // Swapping to linter_b via Compartment must immediately replace A's diagnostics with B's!
+        let swapped = state
+            .update(TransactionSpec::new().raw_effect(slot.reconfigure(linter_b)))
+            .unwrap()
+            .into_state();
+        assert_eq!(swapped.field::<LintField>().diagnostics().len(), 1);
+        assert_eq!(
+            swapped.field::<LintField>().diagnostics()[0].message,
+            "from B"
+        );
+
+        // Removing the linter altogether via Compartment must immediately clear pulled diagnostics!
+        let cleared = swapped
+            .update(TransactionSpec::new().raw_effect(slot.reconfigure(Extension::empty())))
+            .unwrap()
+            .into_state();
+        assert!(cleared.field::<LintField>().diagnostics().is_empty());
+    }
 }

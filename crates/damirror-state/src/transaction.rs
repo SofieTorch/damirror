@@ -7,6 +7,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::change::{ChangeSet, ChangeSpec};
+use crate::extension::Configuration;
+use crate::facet::Facet;
 use crate::field::{FieldId, StateField, StateFieldKey};
 use crate::selection::EditorSelection;
 use crate::state::EditorState;
@@ -23,7 +25,13 @@ pub struct StateEffect {
 
 impl StateEffect {
     /// Wraps `value` as a typed state effect.
+    ///
+    /// If `value` is already a `StateEffect` (for example from `compartment.reconfigure(...)`),
+    /// it is returned directly rather than being double-wrapped.
     pub fn new<T: Send + Sync + 'static>(value: T) -> Self {
+        if let Some(existing) = (&value as &dyn Any).downcast_ref::<StateEffect>() {
+            return existing.clone();
+        }
         Self {
             type_id: TypeId::of::<T>(),
             value: Arc::new(value),
@@ -52,7 +60,12 @@ pub struct Annotation {
 
 impl Annotation {
     /// Wraps `value` as a typed transaction annotation.
+    ///
+    /// If `value` is already an `Annotation`, it is returned directly.
     pub fn new<T: Send + Sync + 'static>(value: T) -> Self {
+        if let Some(existing) = (&value as &dyn Any).downcast_ref::<Annotation>() {
+            return existing.clone();
+        }
         Self {
             type_id: TypeId::of::<T>(),
             value: Arc::new(value),
@@ -242,6 +255,7 @@ pub struct Transaction {
     pub(crate) reconfigured: bool,
     pub(crate) scroll_into_view: bool,
     pub(crate) partial_fields: HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
+    pub(crate) next_config: Arc<Configuration>,
     pub(crate) new_state: Option<EditorState>,
 }
 
@@ -338,6 +352,28 @@ impl Transaction {
     #[inline]
     pub fn scroll_into_view(&self) -> bool {
         self.scroll_into_view
+    }
+
+    /// Reads the combined output of [`Facet`] `F` for this transaction.
+    ///
+    /// Unlike `tr.start_state().facet::<F>()`, this reflects both reconfigured
+    /// [`Compartment`](crate::Compartment) static inputs and dynamic [`StateField`]
+    /// facet providers whose dependency fields have already been updated in this
+    /// transaction.
+    pub fn facet<F: Facet>(&self) -> Arc<F::Output> {
+        if let Some(state) = &self.new_state {
+            return state.facet::<F>();
+        }
+        let has_dynamic = self
+            .next_config
+            .facets
+            .get(&TypeId::of::<F>())
+            .is_some_and(|p| p.has_dynamic);
+        if !self.reconfigured && !has_dynamic {
+            return self.start_state.facet::<F>();
+        }
+        self.next_config
+            .evaluate_single_facet::<F>(&self.partial_fields, Some(&self.start_state.fields))
     }
 
     /// Reads the newly updated value of [`StateField`] `F`.

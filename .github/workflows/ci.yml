@@ -19,6 +19,9 @@ jobs:
   rust-linux:
     name: Rust (fmt, clippy, unit tests, rustdoc)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v4
 
@@ -26,6 +29,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - name: Check formatting (fail fast)
         run: cargo fmt --all -- --check
@@ -57,19 +61,131 @@ jobs:
           shared-key: "damirror-linux"
           cache-on-failure: true
 
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Install clippy-sarif
+        uses: taiki-e/install-action@clippy-sarif
 
-      - name: Run unit & property tests
-        run: cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+      - name: Run Clippy and generate SARIF
+        run: |
+          set +e
+          cargo clippy --workspace --all-targets --message-format=json -- -D warnings > clippy.json
+          CLIPPY_STATUS=$?
+          clippy-sarif < clippy.json > clippy.sarif
+          if [ "$CLIPPY_STATUS" -ne 0 ]; then
+            cargo clippy --workspace --all-targets -- -D warnings
+          fi
+          exit "$CLIPPY_STATUS"
 
-      - name: Check bare facade (no default features)
-        run: cargo check -p damirror --no-default-features --lib
+      - name: Upload Clippy SARIF to GitHub Code Scanning
+        if: always() && hashFiles('clippy.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
+        with:
+          sarif_file: clippy.sarif
+          category: rust-clippy
+
+      - name: Run unit, property, and deterministic fuzz tests
+        run: |
+          cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+          cargo test -p damirror --test fuzz_state_machine
+
+      - name: Run release performance scaling guards
+        run: cargo test --release -p damirror --test perf_scale -- --nocapture
+
+      - name: Smoke-test Criterion benchmarks
+        run: cargo test -p damirror --bench editor_bench
+
+      - name: Compile-check README and Rustdoc examples
+        run: cargo test --doc -p damirror
+
+      - name: Check facade feature matrix
+        run: |
+          cargo check -p damirror --no-default-features --lib
+          cargo check -p damirror --no-default-features --features commands --lib
+          cargo check -p damirror --no-default-features --features autocomplete --lib
+          cargo check -p damirror --no-default-features --features search --lib
+          cargo check -p damirror --no-default-features --features language --lib
+          cargo check -p damirror --no-default-features --features lint --lib
+          cargo check -p damirror --all-features --lib
+
+      - name: Check wasm32-unknown-unknown compatibility (all published crates)
+        run: cargo check --target wasm32-unknown-unknown -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint -p damirror --lib
 
       - name: Verify zero-warning rustdoc
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps
+
+  coverage:
+    name: Test Coverage (cargo-llvm-cov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Install GPUI Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libvulkan-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libx11-xcb-dev \
+            libwayland-dev \
+            libxcursor-dev \
+            libxi-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "damirror-coverage"
+          cache-on-failure: true
+
+      - name: Generate coverage reports (LCOV + HTML)
+        run: |
+          cargo llvm-cov --no-report -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+          cargo llvm-cov --no-report -p damirror --test fuzz_state_machine
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --html --output-dir coverage-html
+          cargo llvm-cov report --summary-only | tee coverage-summary.txt
+          echo '### Test Coverage Summary' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat coverage-summary.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: lcov.info
+          fail_ci_if_error: false
+
+      - name: Upload browsable HTML coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html
+          path: coverage-html/
+
+      - name: Upload LCOV artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov-coverage
+          path: lcov.info
 
   gpui-macos:
     name: Headless GPUI, CoreText & Regressions (macOS)
@@ -88,8 +204,10 @@ jobs:
       - name: Check all examples compile
         run: cargo check --workspace --examples
 
-      - name: Run CoreText, example smoke, and regression suites
-        run: cargo test -p damirror --test cursor_navigation --test examples_smoke --test regressions
+      - name: Run CoreText, example smoke, interactive E2E, and regression suites
+        run: |
+          cargo test -p damirror --test cursor_navigation --test examples_smoke --test regressions --test e2e_interactive
+          cargo test -p e2e-inspector --test smoke
 
   docs-site:
     name: Astro + Starlight Docs Build

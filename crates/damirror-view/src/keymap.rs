@@ -54,12 +54,23 @@ impl KeyPattern {
             pat.key = "space".to_owned();
             return pat;
         }
+        if spec == "-" {
+            pat.key = "-".to_owned();
+            return pat;
+        }
 
-        let parts: Vec<&str> = spec.split('-').collect();
+        // Handle bindings whose key itself is `-` (e.g. `"Mod--"`, `"Mod-Shift--"`).
+        let (mod_prefix, explicit_key) = if let Some(prefix) = spec.strip_suffix("--") {
+            (prefix, Some("-"))
+        } else {
+            (spec, None)
+        };
+
+        let parts: Vec<&str> = mod_prefix.split('-').collect();
         for (i, raw) in parts.iter().enumerate() {
             let lower = raw.trim().to_ascii_lowercase();
-            let is_last = i + 1 == parts.len();
-            if !is_last {
+            let is_key = explicit_key.is_none() && i + 1 == parts.len();
+            if !is_key {
                 match lower.as_str() {
                     "mod" => pat.mod_key = true,
                     "ctrl" | "control" => pat.control = true,
@@ -71,6 +82,9 @@ impl KeyPattern {
             } else {
                 pat.key = normalize_key_name(&lower).to_owned();
             }
+        }
+        if let Some(k) = explicit_key {
+            pat.key = k.to_owned();
         }
         pat
     }
@@ -252,6 +266,18 @@ mod tests {
         let arrow = KeyPattern::parse("Alt-ArrowLeft");
         assert!(arrow.alt);
         assert_eq!(arrow.key, "left");
+
+        let zoom_out = KeyPattern::parse("Mod--");
+        assert!(zoom_out.mod_key);
+        assert_eq!(zoom_out.key, "-");
+
+        let shift_minus = KeyPattern::parse("Mod-Shift--");
+        assert!(shift_minus.mod_key && shift_minus.shift);
+        assert_eq!(shift_minus.key, "-");
+
+        let bare_minus = KeyPattern::parse("-");
+        assert!(!bare_minus.mod_key);
+        assert_eq!(bare_minus.key, "-");
     }
 
     #[test]
