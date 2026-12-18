@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["StateFieldExt"],"trait":["StateField"]};
+window.SIDEBAR_ITEMS = {"struct":["DynamicFieldExt","StateFieldExt","StateFieldKey"],"trait":["StateField"]};

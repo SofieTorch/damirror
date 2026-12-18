@@ -6,7 +6,7 @@
     fn <a href="#tymethod.eq_key" class="fn">eq_key</a>(&amp;self) -&gt; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.u64.html">u64</a>;
 <span class="item-spacer"></span>    fn <a href="#tymethod.to_element" class="fn">to_element</a>(
         &amp;self,
-        state: &amp;EditorState,
+        state: &amp;<a class="struct" href="../../damirror_state/state/struct.EditorState.html" title="struct damirror_state::state::EditorState">EditorState</a>,
         view: &amp;Entity&lt;<a class="struct" href="../view/struct.EditorView.html" title="struct damirror_view::view::EditorView">EditorView</a>&gt;,
         window: &amp;mut Window,
         cx: &amp;mut App,
@@ -18,7 +18,7 @@
 </div></details><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="tymethod.eq_key" class="method"><a class="src rightside" href="../../src/damirror_view/decoration.rs.html#147">Source</a><h4 class="code-header">fn <a href="#tymethod.eq_key" class="fn">eq_key</a>(&amp;self) -&gt; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.u64.html">u64</a></h4></section></summary><div class="docblock"><p>Equality key so <code>EditorView</code> can recognize unchanged widgets across frames.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="tymethod.to_element" class="method"><a class="src rightside" href="../../src/damirror_view/decoration.rs.html#155-161">Source</a><h4 class="code-header">fn <a href="#tymethod.to_element" class="fn">to_element</a>(
     &amp;self,
-    state: &amp;EditorState,
+    state: &amp;<a class="struct" href="../../damirror_state/state/struct.EditorState.html" title="struct damirror_state::state::EditorState">EditorState</a>,
     view: &amp;Entity&lt;<a class="struct" href="../view/struct.EditorView.html" title="struct damirror_view::view::EditorView">EditorView</a>&gt;,
     window: &amp;mut Window,
     cx: &amp;mut App,

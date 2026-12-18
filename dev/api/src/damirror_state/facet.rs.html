@@ -4,7 +4,7 @@
 <a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>std::sync::Arc;
 <a href=#5 id=5 data-nosnippet>5</a>
 <a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span><span class="kw">crate</span>::extension::Extension;
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span><span class="kw">crate</span>::field::StateField;
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span><span class="kw">crate</span>::field::{FieldId, StateField};
 <a href=#8 id=8 data-nosnippet>8</a>
 <a href=#9 id=9 data-nosnippet>9</a><span class="doccomment">/// Precedence tier controlling the order in which inputs are passed to [`Facet::combine`].
 <a href=#10 id=10 data-nosnippet>10</a>///
@@ -84,7 +84,7 @@
 <a href=#84 id=84 data-nosnippet>84</a></span><span class="attr">#[derive(Clone)]
 <a href=#85 id=85 data-nosnippet>85</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>ErasedFacetProvider {
 <a href=#86 id=86 data-nosnippet>86</a>    <span class="kw">pub </span>facet_id: TypeId,
-<a href=#87 id=87 data-nosnippet>87</a>    <span class="kw">pub </span>field_id: TypeId,
+<a href=#87 id=87 data-nosnippet>87</a>    <span class="kw">pub </span>field_id: FieldId,
 <a href=#88 id=88 data-nosnippet>88</a>    <span class="kw">pub </span>combine: CombineFn,
 <a href=#89 id=89 data-nosnippet>89</a>    <span class="kw">pub </span>extract: FacetExtractFn,
 <a href=#90 id=90 data-nosnippet>90</a>}
@@ -101,7 +101,7 @@
 <a href=#101 id=101 data-nosnippet>101</a>) -&gt; Extension {
 <a href=#102 id=102 data-nosnippet>102</a>    Extension::from_facet_provider(ErasedFacetProvider {
 <a href=#103 id=103 data-nosnippet>103</a>        facet_id: TypeId::of::&lt;Target&gt;(),
-<a href=#104 id=104 data-nosnippet>104</a>        field_id: TypeId::of::&lt;F&gt;(),
+<a href=#104 id=104 data-nosnippet>104</a>        field_id: FieldId::Typed(TypeId::of::&lt;F&gt;()),
 <a href=#105 id=105 data-nosnippet>105</a>        combine: combine_erased::&lt;Target&gt;,
 <a href=#106 id=106 data-nosnippet>106</a>        extract: Arc::new(<span class="kw">move </span>|raw| {
 <a href=#107 id=107 data-nosnippet>107</a>            <span class="kw">let </span>val = raw
@@ -118,7 +118,7 @@
 <a href=#118 id=118 data-nosnippet>118</a>) -&gt; Extension {
 <a href=#119 id=119 data-nosnippet>119</a>    Extension::from_facet_provider(ErasedFacetProvider {
 <a href=#120 id=120 data-nosnippet>120</a>        facet_id: TypeId::of::&lt;Target&gt;(),
-<a href=#121 id=121 data-nosnippet>121</a>        field_id: TypeId::of::&lt;F&gt;(),
+<a href=#121 id=121 data-nosnippet>121</a>        field_id: FieldId::Typed(TypeId::of::&lt;F&gt;()),
 <a href=#122 id=122 data-nosnippet>122</a>        combine: combine_erased::&lt;Target&gt;,
 <a href=#123 id=123 data-nosnippet>123</a>        extract: Arc::new(<span class="kw">move </span>|raw| {
 <a href=#124 id=124 data-nosnippet>124</a>            <span class="kw">let </span>val = raw

@@ -175,101 +175,113 @@
 <a href=#175 id=175 data-nosnippet>175</a>/// (`tree-sitter`, `typst-syntax`, or a custom lexer) to `damirror-language`.
 <a href=#176 id=176 data-nosnippet>176</a></span><span class="kw">pub trait </span>SyntaxProvider: Send + Sync + <span class="lifetime">'static </span>{
 <a href=#177 id=177 data-nosnippet>177</a>    <span class="kw">fn </span>tokenize(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Token&gt;;
-<a href=#178 id=178 data-nosnippet>178</a>}
-<a href=#179 id=179 data-nosnippet>179</a>
-<a href=#180 id=180 data-nosnippet>180</a><span class="kw">struct </span>FnSyntaxProvider&lt;F&gt;(F);
-<a href=#181 id=181 data-nosnippet>181</a>
-<a href=#182 id=182 data-nosnippet>182</a><span class="kw">impl</span>&lt;F&gt; SyntaxProvider <span class="kw">for </span>FnSyntaxProvider&lt;F&gt;
-<a href=#183 id=183 data-nosnippet>183</a><span class="kw">where
-<a href=#184 id=184 data-nosnippet>184</a>    </span>F: Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Token&gt; + Send + Sync + <span class="lifetime">'static</span>,
-<a href=#185 id=185 data-nosnippet>185</a>{
-<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">fn </span>tokenize(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Token&gt; {
-<a href=#187 id=187 data-nosnippet>187</a>        (<span class="self">self</span>.<span class="number">0</span>)(doc)
-<a href=#188 id=188 data-nosnippet>188</a>    }
-<a href=#189 id=189 data-nosnippet>189</a>}
+<a href=#178 id=178 data-nosnippet>178</a>
+<a href=#179 id=179 data-nosnippet>179</a>    <span class="doccomment">/// Builds a structured [`SyntaxTree`](crate::tree::SyntaxTree) for `doc`.
+<a href=#180 id=180 data-nosnippet>180</a>    ///
+<a href=#181 id=181 data-nosnippet>181</a>    /// Defaults to constructing a delimiter-nested tree (`BraceBlock`, `ParenGroup`,
+<a href=#182 id=182 data-nosnippet>182</a>    /// `BracketGroup`, `CodeFence`) from `tokens`; override this when connecting a full
+<a href=#183 id=183 data-nosnippet>183</a>    /// parser such as `tree-sitter` or `typst-syntax`.
+<a href=#184 id=184 data-nosnippet>184</a>    </span><span class="kw">fn </span>parse_tree(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text, tokens: <span class="kw-2">&amp;</span>[Token]) -&gt; <span class="kw">crate</span>::tree::SyntaxTree {
+<a href=#185 id=185 data-nosnippet>185</a>        <span class="kw">crate</span>::tree::SyntaxTree::from_tokens_and_delimiters(doc, tokens)
+<a href=#186 id=186 data-nosnippet>186</a>    }
+<a href=#187 id=187 data-nosnippet>187</a>}
+<a href=#188 id=188 data-nosnippet>188</a>
+<a href=#189 id=189 data-nosnippet>189</a><span class="kw">struct </span>FnSyntaxProvider&lt;F&gt;(F);
 <a href=#190 id=190 data-nosnippet>190</a>
-<a href=#191 id=191 data-nosnippet>191</a><span class="doccomment">/// [`StateField`] storing the latest parsed [`Token`] list in [`EditorState`].
-<a href=#192 id=192 data-nosnippet>192</a></span><span class="kw">pub struct </span>SyntaxField {
-<a href=#193 id=193 data-nosnippet>193</a>    provider: Arc&lt;<span class="kw">dyn </span>SyntaxProvider&gt;,
-<a href=#194 id=194 data-nosnippet>194</a>}
-<a href=#195 id=195 data-nosnippet>195</a>
-<a href=#196 id=196 data-nosnippet>196</a><span class="kw">impl </span>StateField <span class="kw">for </span>SyntaxField {
-<a href=#197 id=197 data-nosnippet>197</a>    <span class="kw">type </span>Value = Arc&lt;Vec&lt;Token&gt;&gt;;
-<a href=#198 id=198 data-nosnippet>198</a>
-<a href=#199 id=199 data-nosnippet>199</a>    <span class="kw">fn </span>create(<span class="kw-2">&amp;</span><span class="self">self</span>, state: <span class="kw-2">&amp;</span>EditorState) -&gt; Arc&lt;Vec&lt;Token&gt;&gt; {
-<a href=#200 id=200 data-nosnippet>200</a>        Arc::new(<span class="self">self</span>.provider.tokenize(state.doc()))
-<a href=#201 id=201 data-nosnippet>201</a>    }
-<a href=#202 id=202 data-nosnippet>202</a>
-<a href=#203 id=203 data-nosnippet>203</a>    <span class="kw">fn </span>update(<span class="kw-2">&amp;</span><span class="self">self</span>, value: Arc&lt;Vec&lt;Token&gt;&gt;, tr: <span class="kw-2">&amp;</span>Transaction) -&gt; Arc&lt;Vec&lt;Token&gt;&gt; {
-<a href=#204 id=204 data-nosnippet>204</a>        <span class="kw">if </span>tr.doc_changed() || tr.reconfigured() {
-<a href=#205 id=205 data-nosnippet>205</a>            Arc::new(<span class="self">self</span>.provider.tokenize(tr.new_doc()))
-<a href=#206 id=206 data-nosnippet>206</a>        } <span class="kw">else </span>{
-<a href=#207 id=207 data-nosnippet>207</a>            value
-<a href=#208 id=208 data-nosnippet>208</a>        }
-<a href=#209 id=209 data-nosnippet>209</a>    }
-<a href=#210 id=210 data-nosnippet>210</a>}
+<a href=#191 id=191 data-nosnippet>191</a><span class="kw">impl</span>&lt;F&gt; SyntaxProvider <span class="kw">for </span>FnSyntaxProvider&lt;F&gt;
+<a href=#192 id=192 data-nosnippet>192</a><span class="kw">where
+<a href=#193 id=193 data-nosnippet>193</a>    </span>F: Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Token&gt; + Send + Sync + <span class="lifetime">'static</span>,
+<a href=#194 id=194 data-nosnippet>194</a>{
+<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">fn </span>tokenize(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Token&gt; {
+<a href=#196 id=196 data-nosnippet>196</a>        (<span class="self">self</span>.<span class="number">0</span>)(doc)
+<a href=#197 id=197 data-nosnippet>197</a>    }
+<a href=#198 id=198 data-nosnippet>198</a>}
+<a href=#199 id=199 data-nosnippet>199</a>
+<a href=#200 id=200 data-nosnippet>200</a><span class="doccomment">/// [`StateField`] storing the latest parsed [`Token`] list in [`EditorState`].
+<a href=#201 id=201 data-nosnippet>201</a></span><span class="kw">pub struct </span>SyntaxField {
+<a href=#202 id=202 data-nosnippet>202</a>    provider: Arc&lt;<span class="kw">dyn </span>SyntaxProvider&gt;,
+<a href=#203 id=203 data-nosnippet>203</a>}
+<a href=#204 id=204 data-nosnippet>204</a>
+<a href=#205 id=205 data-nosnippet>205</a><span class="kw">impl </span>StateField <span class="kw">for </span>SyntaxField {
+<a href=#206 id=206 data-nosnippet>206</a>    <span class="kw">type </span>Value = Arc&lt;Vec&lt;Token&gt;&gt;;
+<a href=#207 id=207 data-nosnippet>207</a>
+<a href=#208 id=208 data-nosnippet>208</a>    <span class="kw">fn </span>create(<span class="kw-2">&amp;</span><span class="self">self</span>, state: <span class="kw-2">&amp;</span>EditorState) -&gt; Arc&lt;Vec&lt;Token&gt;&gt; {
+<a href=#209 id=209 data-nosnippet>209</a>        Arc::new(<span class="self">self</span>.provider.tokenize(state.doc()))
+<a href=#210 id=210 data-nosnippet>210</a>    }
 <a href=#211 id=211 data-nosnippet>211</a>
-<a href=#212 id=212 data-nosnippet>212</a><span class="kw">struct </span>SyntaxHighlightPlugin;
-<a href=#213 id=213 data-nosnippet>213</a>
-<a href=#214 id=214 data-nosnippet>214</a><span class="kw">impl </span>ViewPlugin <span class="kw">for </span>SyntaxHighlightPlugin {
-<a href=#215 id=215 data-nosnippet>215</a>    <span class="kw">fn </span>decorations(
-<a href=#216 id=216 data-nosnippet>216</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#217 id=217 data-nosnippet>217</a>        state: <span class="kw-2">&amp;</span>EditorState,
-<a href=#218 id=218 data-nosnippet>218</a>        viewport: Viewport,
-<a href=#219 id=219 data-nosnippet>219</a>        _is_focused: bool,
-<a href=#220 id=220 data-nosnippet>220</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;RangeSet&lt;Decoration&gt;&gt; {
-<a href=#221 id=221 data-nosnippet>221</a>        <span class="kw">let </span>tokens = state.try_field::&lt;SyntaxField&gt;()<span class="question-mark">?</span>;
-<a href=#222 id=222 data-nosnippet>222</a>        <span class="kw">if </span>tokens.is_empty() {
-<a href=#223 id=223 data-nosnippet>223</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#224 id=224 data-nosnippet>224</a>        }
-<a href=#225 id=225 data-nosnippet>225</a>        <span class="kw">let </span>palette = state
-<a href=#226 id=226 data-nosnippet>226</a>            .facet::&lt;HighlightStyleFacet&gt;()
-<a href=#227 id=227 data-nosnippet>227</a>            .as_ref()
-<a href=#228 id=228 data-nosnippet>228</a>            .as_ref()
-<a href=#229 id=229 data-nosnippet>229</a>            .cloned()
-<a href=#230 id=230 data-nosnippet>230</a>            .unwrap_or_else(|| {
-<a href=#231 id=231 data-nosnippet>231</a>                <span class="kw">if </span>state.facet::&lt;ThemeFacet&gt;().background.l &lt; <span class="number">0.5 </span>{
-<a href=#232 id=232 data-nosnippet>232</a>                    HighlightStyle::catppuccin_mocha()
-<a href=#233 id=233 data-nosnippet>233</a>                } <span class="kw">else </span>{
-<a href=#234 id=234 data-nosnippet>234</a>                    HighlightStyle::github_light()
-<a href=#235 id=235 data-nosnippet>235</a>                }
-<a href=#236 id=236 data-nosnippet>236</a>            });
-<a href=#237 id=237 data-nosnippet>237</a>
-<a href=#238 id=238 data-nosnippet>238</a>        <span class="kw">let </span>has_viewport = viewport.to &gt; viewport.from;
-<a href=#239 id=239 data-nosnippet>239</a>        <span class="kw">let </span><span class="kw-2">mut </span>entries = Vec::new();
-<a href=#240 id=240 data-nosnippet>240</a>        <span class="kw">for </span>tok <span class="kw">in </span>tokens.iter() {
-<a href=#241 id=241 data-nosnippet>241</a>            <span class="kw">if </span>tok.range.start &gt;= tok.range.end {
-<a href=#242 id=242 data-nosnippet>242</a>                <span class="kw">continue</span>;
-<a href=#243 id=243 data-nosnippet>243</a>            }
-<a href=#244 id=244 data-nosnippet>244</a>            <span class="kw">if </span>has_viewport &amp;&amp; (tok.range.end &lt; viewport.from || tok.range.start &gt; viewport.to) {
-<a href=#245 id=245 data-nosnippet>245</a>                <span class="kw">continue</span>;
-<a href=#246 id=246 data-nosnippet>246</a>            }
-<a href=#247 id=247 data-nosnippet>247</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(style) = palette.get(tok.tag) {
-<a href=#248 id=248 data-nosnippet>248</a>                entries.push(RangeEntry::new(
-<a href=#249 id=249 data-nosnippet>249</a>                    tok.range.start,
-<a href=#250 id=250 data-nosnippet>250</a>                    tok.range.end,
-<a href=#251 id=251 data-nosnippet>251</a>                    Decoration::Mark(style.clone()),
-<a href=#252 id=252 data-nosnippet>252</a>                ));
-<a href=#253 id=253 data-nosnippet>253</a>            }
-<a href=#254 id=254 data-nosnippet>254</a>        }
-<a href=#255 id=255 data-nosnippet>255</a>        <span class="prelude-val">Some</span>(RangeSet::of(entries))
-<a href=#256 id=256 data-nosnippet>256</a>    }
-<a href=#257 id=257 data-nosnippet>257</a>}
-<a href=#258 id=258 data-nosnippet>258</a>
-<a href=#259 id=259 data-nosnippet>259</a><span class="doccomment">/// Attaches a [`SyntaxProvider`] to an editor, parsing tokens into [`SyntaxField`] and
-<a href=#260 id=260 data-nosnippet>260</a>/// rendering viewport-sliced syntax decorations with automatic Dark/Light [`HighlightStyle`] selection.
-<a href=#261 id=261 data-nosnippet>261</a></span><span class="kw">pub fn </span>language(provider: <span class="kw">impl </span>SyntaxProvider) -&gt; Extension {
-<a href=#262 id=262 data-nosnippet>262</a>    (
-<a href=#263 id=263 data-nosnippet>263</a>        StateFieldExt::new(SyntaxField {
-<a href=#264 id=264 data-nosnippet>264</a>            provider: Arc::new(provider),
-<a href=#265 id=265 data-nosnippet>265</a>        }),
-<a href=#266 id=266 data-nosnippet>266</a>        view_plugin(|<span class="kw">_</span>, <span class="kw">_</span>| SyntaxHighlightPlugin),
-<a href=#267 id=267 data-nosnippet>267</a>    )
-<a href=#268 id=268 data-nosnippet>268</a>        .into_extension()
-<a href=#269 id=269 data-nosnippet>269</a>}
-<a href=#270 id=270 data-nosnippet>270</a>
-<a href=#271 id=271 data-nosnippet>271</a><span class="doccomment">/// Convenience wrapper for closure-based [`SyntaxProvider`]s.
-<a href=#272 id=272 data-nosnippet>272</a></span><span class="kw">pub fn </span>language_fn(f: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Token&gt; + Send + Sync + <span class="lifetime">'static</span>) -&gt; Extension {
-<a href=#273 id=273 data-nosnippet>273</a>    language(FnSyntaxProvider(f))
-<a href=#274 id=274 data-nosnippet>274</a>}
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">fn </span>update(<span class="kw-2">&amp;</span><span class="self">self</span>, value: Arc&lt;Vec&lt;Token&gt;&gt;, tr: <span class="kw-2">&amp;</span>Transaction) -&gt; Arc&lt;Vec&lt;Token&gt;&gt; {
+<a href=#213 id=213 data-nosnippet>213</a>        <span class="kw">if </span>tr.doc_changed() || tr.reconfigured() {
+<a href=#214 id=214 data-nosnippet>214</a>            Arc::new(<span class="self">self</span>.provider.tokenize(tr.new_doc()))
+<a href=#215 id=215 data-nosnippet>215</a>        } <span class="kw">else </span>{
+<a href=#216 id=216 data-nosnippet>216</a>            value
+<a href=#217 id=217 data-nosnippet>217</a>        }
+<a href=#218 id=218 data-nosnippet>218</a>    }
+<a href=#219 id=219 data-nosnippet>219</a>}
+<a href=#220 id=220 data-nosnippet>220</a>
+<a href=#221 id=221 data-nosnippet>221</a><span class="kw">struct </span>SyntaxHighlightPlugin;
+<a href=#222 id=222 data-nosnippet>222</a>
+<a href=#223 id=223 data-nosnippet>223</a><span class="kw">impl </span>ViewPlugin <span class="kw">for </span>SyntaxHighlightPlugin {
+<a href=#224 id=224 data-nosnippet>224</a>    <span class="kw">fn </span>decorations(
+<a href=#225 id=225 data-nosnippet>225</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#226 id=226 data-nosnippet>226</a>        state: <span class="kw-2">&amp;</span>EditorState,
+<a href=#227 id=227 data-nosnippet>227</a>        viewport: Viewport,
+<a href=#228 id=228 data-nosnippet>228</a>        _is_focused: bool,
+<a href=#229 id=229 data-nosnippet>229</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;RangeSet&lt;Decoration&gt;&gt; {
+<a href=#230 id=230 data-nosnippet>230</a>        <span class="kw">let </span>tokens = state.try_field::&lt;SyntaxField&gt;()<span class="question-mark">?</span>;
+<a href=#231 id=231 data-nosnippet>231</a>        <span class="kw">if </span>tokens.is_empty() {
+<a href=#232 id=232 data-nosnippet>232</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#233 id=233 data-nosnippet>233</a>        }
+<a href=#234 id=234 data-nosnippet>234</a>        <span class="kw">let </span>palette = state
+<a href=#235 id=235 data-nosnippet>235</a>            .facet::&lt;HighlightStyleFacet&gt;()
+<a href=#236 id=236 data-nosnippet>236</a>            .as_ref()
+<a href=#237 id=237 data-nosnippet>237</a>            .as_ref()
+<a href=#238 id=238 data-nosnippet>238</a>            .cloned()
+<a href=#239 id=239 data-nosnippet>239</a>            .unwrap_or_else(|| {
+<a href=#240 id=240 data-nosnippet>240</a>                <span class="kw">if </span>state.facet::&lt;ThemeFacet&gt;().background.l &lt; <span class="number">0.5 </span>{
+<a href=#241 id=241 data-nosnippet>241</a>                    HighlightStyle::catppuccin_mocha()
+<a href=#242 id=242 data-nosnippet>242</a>                } <span class="kw">else </span>{
+<a href=#243 id=243 data-nosnippet>243</a>                    HighlightStyle::github_light()
+<a href=#244 id=244 data-nosnippet>244</a>                }
+<a href=#245 id=245 data-nosnippet>245</a>            });
+<a href=#246 id=246 data-nosnippet>246</a>
+<a href=#247 id=247 data-nosnippet>247</a>        <span class="kw">let </span>has_viewport = viewport.to &gt; viewport.from;
+<a href=#248 id=248 data-nosnippet>248</a>        <span class="kw">let </span><span class="kw-2">mut </span>entries = Vec::new();
+<a href=#249 id=249 data-nosnippet>249</a>        <span class="kw">for </span>tok <span class="kw">in </span>tokens.iter() {
+<a href=#250 id=250 data-nosnippet>250</a>            <span class="kw">if </span>tok.range.start &gt;= tok.range.end {
+<a href=#251 id=251 data-nosnippet>251</a>                <span class="kw">continue</span>;
+<a href=#252 id=252 data-nosnippet>252</a>            }
+<a href=#253 id=253 data-nosnippet>253</a>            <span class="kw">if </span>has_viewport &amp;&amp; (tok.range.end &lt; viewport.from || tok.range.start &gt; viewport.to) {
+<a href=#254 id=254 data-nosnippet>254</a>                <span class="kw">continue</span>;
+<a href=#255 id=255 data-nosnippet>255</a>            }
+<a href=#256 id=256 data-nosnippet>256</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(style) = palette.get(tok.tag) {
+<a href=#257 id=257 data-nosnippet>257</a>                entries.push(RangeEntry::new(
+<a href=#258 id=258 data-nosnippet>258</a>                    tok.range.start,
+<a href=#259 id=259 data-nosnippet>259</a>                    tok.range.end,
+<a href=#260 id=260 data-nosnippet>260</a>                    Decoration::Mark(style.clone()),
+<a href=#261 id=261 data-nosnippet>261</a>                ));
+<a href=#262 id=262 data-nosnippet>262</a>            }
+<a href=#263 id=263 data-nosnippet>263</a>        }
+<a href=#264 id=264 data-nosnippet>264</a>        <span class="prelude-val">Some</span>(RangeSet::of(entries))
+<a href=#265 id=265 data-nosnippet>265</a>    }
+<a href=#266 id=266 data-nosnippet>266</a>}
+<a href=#267 id=267 data-nosnippet>267</a>
+<a href=#268 id=268 data-nosnippet>268</a><span class="doccomment">/// Attaches a [`SyntaxProvider`] to an editor, populating [`SyntaxField`] and
+<a href=#269 id=269 data-nosnippet>269</a>/// [`SyntaxTreeField`](crate::tree::SyntaxTreeField) and rendering viewport-sliced syntax
+<a href=#270 id=270 data-nosnippet>270</a>/// decorations with automatic Dark/Light [`HighlightStyle`] selection.
+<a href=#271 id=271 data-nosnippet>271</a></span><span class="kw">pub fn </span>language(provider: <span class="kw">impl </span>SyntaxProvider) -&gt; Extension {
+<a href=#272 id=272 data-nosnippet>272</a>    <span class="kw">let </span>provider: Arc&lt;<span class="kw">dyn </span>SyntaxProvider&gt; = Arc::new(provider);
+<a href=#273 id=273 data-nosnippet>273</a>    (
+<a href=#274 id=274 data-nosnippet>274</a>        StateFieldExt::new(SyntaxField {
+<a href=#275 id=275 data-nosnippet>275</a>            provider: Arc::clone(<span class="kw-2">&amp;</span>provider),
+<a href=#276 id=276 data-nosnippet>276</a>        }),
+<a href=#277 id=277 data-nosnippet>277</a>        StateFieldExt::new(<span class="kw">crate</span>::tree::SyntaxTreeField { provider }).depends_on::&lt;SyntaxField&gt;(),
+<a href=#278 id=278 data-nosnippet>278</a>        view_plugin(|<span class="kw">_</span>, <span class="kw">_</span>| SyntaxHighlightPlugin),
+<a href=#279 id=279 data-nosnippet>279</a>    )
+<a href=#280 id=280 data-nosnippet>280</a>        .into_extension()
+<a href=#281 id=281 data-nosnippet>281</a>}
+<a href=#282 id=282 data-nosnippet>282</a>
+<a href=#283 id=283 data-nosnippet>283</a><span class="doccomment">/// Convenience wrapper for closure-based [`SyntaxProvider`]s.
+<a href=#284 id=284 data-nosnippet>284</a></span><span class="kw">pub fn </span>language_fn(f: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Token&gt; + Send + Sync + <span class="lifetime">'static</span>) -&gt; Extension {
+<a href=#285 id=285 data-nosnippet>285</a>    language(FnSyntaxProvider(f))
+<a href=#286 id=286 data-nosnippet>286</a>}
 </code></pre></div></section></main></body></html>

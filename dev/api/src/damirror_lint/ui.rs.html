@@ -11,8 +11,8 @@
 <a href=#11 id=11 data-nosnippet>11</a>};
 <a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span>gpui::{
 <a href=#13 id=13 data-nosnippet>13</a>    AnyElement, App, Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement,
-<a href=#14 id=14 data-nosnippet>14</a>    IntoElement, MouseButton, ParentElement, Pixels, SharedString, Styled, UnderlineStyle, Window,
-<a href=#15 id=15 data-nosnippet>15</a>    div, px, rgb, rgba,
+<a href=#14 id=14 data-nosnippet>14</a>    IntoElement, MouseButton, ParentElement, Pixels, Styled, UnderlineStyle, Window, div, px, rgb,
+<a href=#15 id=15 data-nosnippet>15</a>    rgba,
 <a href=#16 id=16 data-nosnippet>16</a>};
 <a href=#17 id=17 data-nosnippet>17</a>
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::diagnostic::{Diagnostic, Severity};
@@ -282,11 +282,11 @@
 <a href=#282 id=282 data-nosnippet>282</a>        <span class="kw">let </span>sev = lint_state.max_severity_in(line_info.from..line_info.to)<span class="question-mark">?</span>;
 <a href=#283 id=283 data-nosnippet>283</a>        <span class="kw">let </span>is_dark = theme.background.l &lt; <span class="number">0.5</span>;
 <a href=#284 id=284 data-nosnippet>284</a>        <span class="kw">let </span>(color, <span class="kw">_</span>) = severity_colors(sev, is_dark);
-<a href=#285 id=285 data-nosnippet>285</a>        <span class="prelude-val">Some</span>(GutterMarker {
-<a href=#286 id=286 data-nosnippet>286</a>            text: SharedString::from(sev.icon()),
-<a href=#287 id=287 data-nosnippet>287</a>            color: <span class="prelude-val">Some</span>(color),
-<a href=#288 id=288 data-nosnippet>288</a>            font_weight: <span class="prelude-val">Some</span>(FontWeight::BOLD),
-<a href=#289 id=289 data-nosnippet>289</a>        })
+<a href=#285 id=285 data-nosnippet>285</a>        <span class="prelude-val">Some</span>(
+<a href=#286 id=286 data-nosnippet>286</a>            GutterMarker::text(sev.icon())
+<a href=#287 id=287 data-nosnippet>287</a>                .with_color(color)
+<a href=#288 id=288 data-nosnippet>288</a>                .with_font_weight(FontWeight::BOLD),
+<a href=#289 id=289 data-nosnippet>289</a>        )
 <a href=#290 id=290 data-nosnippet>290</a>    }
 <a href=#291 id=291 data-nosnippet>291</a>
 <a href=#292 id=292 data-nosnippet>292</a>    <span class="kw">fn </span>on_click(
