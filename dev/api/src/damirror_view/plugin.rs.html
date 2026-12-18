@@ -4,7 +4,7 @@
 <a href=#4 id=4 data-nosnippet>4</a></span><span class="kw">use </span>std::sync::Arc;
 <a href=#5 id=5 data-nosnippet>5</a><span class="kw">use </span>std::sync::atomic::{AtomicU64, Ordering};
 <a href=#6 id=6 data-nosnippet>6</a>
-<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>damirror_state::{EditorState, Extension, RangeEntry, RangeSet};
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>damirror_state::{EditorState, Extension, Precedence, RangeEntry, RangeSet};
 <a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>gpui::{AnyElement, Context, Hsla};
 <a href=#9 id=9 data-nosnippet>9</a>
 <a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span><span class="kw">crate</span>::decoration::{Decoration, LineStyle};
@@ -130,7 +130,7 @@
 <a href=#130 id=130 data-nosnippet>130</a>/// Built purely as a [`ViewPlugin`] emitting `Decoration::Line` — zero hardcoded active-line
 <a href=#131 id=131 data-nosnippet>131</a>/// logic inside `EditorElement`.
 <a href=#132 id=132 data-nosnippet>132</a></span><span class="kw">pub fn </span>highlight_active_line() -&gt; Extension {
-<a href=#133 id=133 data-nosnippet>133</a>    view_plugin(|<span class="kw">_</span>, <span class="kw">_</span>| ActiveLinePlugin { custom_color: <span class="prelude-val">None </span>})
+<a href=#133 id=133 data-nosnippet>133</a>    view_plugin(|<span class="kw">_</span>, <span class="kw">_</span>| ActiveLinePlugin { custom_color: <span class="prelude-val">None </span>}).with_precedence(Precedence::Lowest)
 <a href=#134 id=134 data-nosnippet>134</a>}
 <a href=#135 id=135 data-nosnippet>135</a>
 <a href=#136 id=136 data-nosnippet>136</a><span class="doccomment">/// Like [`highlight_active_line`], overriding the highlight color explicitly.
@@ -138,5 +138,6 @@
 <a href=#138 id=138 data-nosnippet>138</a>    view_plugin(<span class="kw">move </span>|<span class="kw">_</span>, <span class="kw">_</span>| ActiveLinePlugin {
 <a href=#139 id=139 data-nosnippet>139</a>        custom_color: <span class="prelude-val">Some</span>(color),
 <a href=#140 id=140 data-nosnippet>140</a>    })
-<a href=#141 id=141 data-nosnippet>141</a>}
+<a href=#141 id=141 data-nosnippet>141</a>    .with_precedence(Precedence::Lowest)
+<a href=#142 id=142 data-nosnippet>142</a>}
 </code></pre></div></section></main></body></html>

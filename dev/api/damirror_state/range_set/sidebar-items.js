@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["RangeEntry","RangeSet","RangeSetBuilder"]};
+window.SIDEBAR_ITEMS = {"struct":["RangeEntry","RangeSet","RangeSetBetweenIter","RangeSetBuilder"]};
