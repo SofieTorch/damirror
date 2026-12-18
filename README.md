@@ -20,7 +20,7 @@ Add `damirror` and `gpui` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-damirror = "0.1.0-alpha.1"
+damirror = "0.1.0-alpha.2"
 gpui = "0.3.0"
 ```
 
