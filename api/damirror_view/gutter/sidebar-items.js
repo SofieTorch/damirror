@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["gutter","line_numbers"],"struct":["GutterFacet","GutterMarker"],"trait":["Gutter"]};

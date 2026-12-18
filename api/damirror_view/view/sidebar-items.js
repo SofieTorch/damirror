@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["EditorEvent"],"fn":["click_adds_selection","click_adds_selection_when","rectangular_selection","update_listener"],"struct":["ClickAddsSelectionFacet","Editor","EditorView","RectangularSelectionFacet","UpdateListenerFacet","ViewUpdate"],"type":["ClickAddsSelectionFn","UpdateListenerFn"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["auto_indent","get_indentation","indent_line_spec","indent_service","indent_service_fn"],"struct":["DefaultIndentService","IndentServiceFacet"],"trait":["IndentService"]};

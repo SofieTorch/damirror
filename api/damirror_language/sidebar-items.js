@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"mod":["brackets","folding","highlight","indent","languages","tree"]};

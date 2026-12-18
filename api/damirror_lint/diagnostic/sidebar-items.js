@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Severity"],"fn":["linter","linter_fn"],"struct":["Diagnostic","DiagnosticAction","DiagnosticCounts","LintSourceFacet"],"trait":["LintSource"],"type":["DiagnosticActionFn"]};

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["highlight_active_line","highlight_active_line_color","view_plugin"],"struct":["Viewport"],"trait":["ViewPlugin"]};

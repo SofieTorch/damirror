@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["line_wrapping","placeholder","scroll_past_end","theme","theme_override"],"struct":["EditorTheme","LineWrapping","PlaceholderFacet","ScrollPastEndFacet","ThemeFacet","ThemeOverride"]};

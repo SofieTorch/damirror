@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Precedence"],"fn":["facet_from_field","facet_from_field_many","facet_of"],"trait":["Facet"]};

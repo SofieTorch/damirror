@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["Decoration"],"fn":["decorations"],"struct":["DecorationsFacet","LineStyle","MarkStyle"],"trait":["Widget"]};

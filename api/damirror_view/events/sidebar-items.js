@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["PointerEventKind"],"fn":["on_editor_drop","on_editor_mouse_down","on_editor_mouse_move","on_editor_mouse_up","pointer_handler"],"struct":["DropHandlersFacet","EditorDropEvent","EditorPointerEvent","PointerHandlersFacet"],"type":["DropHandlerFn","PointerHandlerFn"]};

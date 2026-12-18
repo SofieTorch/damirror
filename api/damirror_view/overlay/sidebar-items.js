@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["PanelPosition"],"fn":["hover_tooltip","panel","tooltip"],"struct":["HoverTooltipFacet","PanelFacet","TooltipFacet","TooltipSpec"],"trait":["Panel"],"type":["HoverTooltipSource","TooltipBuilder"]};
