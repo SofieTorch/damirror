@@ -71,7 +71,7 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: |
-          cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search
+          cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
           cargo check -p damirror --no-default-features --lib
           cargo doc --workspace --no-deps
 
@@ -97,6 +97,8 @@ jobs:
             damirror-commands
             damirror-autocomplete
             damirror-search
+            damirror-language
+            damirror-lint
             damirror
           )
 
@@ -152,6 +154,8 @@ jobs:
           | \`damirror-commands\` | [crates.io/crates/damirror-commands/${VER}](https://crates.io/crates/damirror-commands/${VER}) | [docs.rs/damirror-commands/${VER}](https://docs.rs/damirror-commands/${VER}) |
           | \`damirror-autocomplete\` | [crates.io/crates/damirror-autocomplete/${VER}](https://crates.io/crates/damirror-autocomplete/${VER}) | [docs.rs/damirror-autocomplete/${VER}](https://docs.rs/damirror-autocomplete/${VER}) |
           | \`damirror-search\` | [crates.io/crates/damirror-search/${VER}](https://crates.io/crates/damirror-search/${VER}) | [docs.rs/damirror-search/${VER}](https://docs.rs/damirror-search/${VER}) |
+          | \`damirror-language\` | [crates.io/crates/damirror-language/${VER}](https://crates.io/crates/damirror-language/${VER}) | [docs.rs/damirror-language/${VER}](https://docs.rs/damirror-language/${VER}) |
+          | \`damirror-lint\` | [crates.io/crates/damirror-lint/${VER}](https://crates.io/crates/damirror-lint/${VER}) | [docs.rs/damirror-lint/${VER}](https://docs.rs/damirror-lint/${VER}) |
 
           **Guides & Tutorials:** https://sofietorch.github.io/damirror/
           EOF

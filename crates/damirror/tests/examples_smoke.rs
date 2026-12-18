@@ -9,8 +9,9 @@
 //! toggles, floating `/` slash-command tooltips, and multi-byte UTF-8 editing.
 
 use damirror::{
-    CloseSearch, CompletionField, MoveCompletionSelection, OpenSearch, SearchField, TooltipFacet,
-    TransactionSpec, UserEvent, accept_completion_spec, select_next_occurrence_spec,
+    CloseSearch, CompletionField, FoldField, HighlightTag, LintField, MoveCompletionSelection,
+    OpenSearch, PanelFacet, SearchField, SyntaxField, ToggleFoldAtLine, ToggleLintPanel,
+    TooltipFacet, TransactionSpec, UserEvent, accept_completion_spec, select_next_occurrence_spec,
     view::layout::LaidOutLine,
 };
 use gpui::{AnyWindowHandle, App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
@@ -22,6 +23,10 @@ mod basic_example;
 #[allow(dead_code)]
 #[path = "../examples/typst_studio.rs"]
 mod typst_studio_example;
+
+#[allow(dead_code)]
+#[path = "../examples/code_ide.rs"]
+mod code_ide_example;
 
 /// Deterministically executes a real GPUI `render -> layout -> prepaint -> paint`
 /// frame on the headless window (no flaky timer sleeps!).
@@ -53,6 +58,14 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| typst_studio_example::TypstStudioApp::new(window, cx)),
+        );
+
+        let ide_task = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(studio_bounds)),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| code_ide_example::CodeIdeApp::new(window, cx)),
         );
 
         cx.spawn(async move |cx| {
@@ -352,6 +365,186 @@ fn main() {
                     assert!(!snap.visible_lines.is_empty());
                 })
                 .expect("typst_studio final assertions");
+
+            // =================================================================
+            // 3. Boot & exercise `examples/code_ide.rs` (`CodeIdeApp` + `damirror-language`)
+            // =================================================================
+            let ide_win = ide_task.await.expect("code_ide window opened");
+            draw_frame(ide_win.into(), cx);
+
+            let struct_line = ide_win
+                .update(cx, |app, _window, cx| {
+                    let ed = app.editor.read(cx);
+                    let snap = ed
+                        .layout_snapshot()
+                        .expect("CodeIdeApp must populate LayoutSnapshot on first frame");
+                    assert!(!snap.visible_lines.is_empty());
+                    // Line-numbers (0), fold (1), and lint severity (2) gutters must all have hit targets.
+                    assert!(
+                        snap.gutter_hits.iter().any(|h| h.gutter_index == 0)
+                            && snap.gutter_hits.iter().any(|h| h.gutter_index == 1)
+                            && snap.gutter_hits.iter().any(|h| h.gutter_index == 2),
+                        "CodeIdeApp must populate gutter_hits for line-numbers, fold, and lint gutters"
+                    );
+                    assert!(
+                        ed.state().field::<LintField>().counts().total() >= 2,
+                        "demo_linter must flag TODO and .unwrap() diagnostics on initial boot"
+                    );
+                    let tokens = ed.state().field::<SyntaxField>();
+                    assert!(
+                        tokens.iter().any(|t| t.tag == HighlightTag::Keyword),
+                        "Rust syntax highlighting must emit Keyword tokens"
+                    );
+                    let doc = ed.state().doc();
+                    (0..doc.len_lines())
+                        .find(|&l| doc.line_text(l).starts_with("pub struct TokenMetrics"))
+                        .expect("TokenMetrics struct line present")
+                })
+                .expect("code_ide initial frame verified");
+
+            // Fold `pub struct TokenMetrics { ... }` and render a real frame!
+            ide_win
+                .update(cx, |app, _window, cx| {
+                    app.editor.update(cx, |ed, cx| {
+                        let _ = ed.dispatch(
+                            TransactionSpec::new().effect(ToggleFoldAtLine(struct_line)),
+                            cx,
+                        );
+                    });
+                })
+                .expect("code_ide fold struct");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    let ed = app.editor.read(cx);
+                    assert!(ed.state().field::<FoldField>().is_folded_at(struct_line));
+                    let snap = ed.layout_snapshot().unwrap();
+                    assert!(
+                        !snap.interactive_regions.is_empty(),
+                        "FoldPlaceholderWidget must appear in interactive_regions"
+                    );
+                    assert!(
+                        snap.gutter_hits
+                            .iter()
+                            .any(|h| h.gutter_index == 1 && h.line_info.index == struct_line),
+                        "Folded block start line must remain clickable in fold gutter"
+                    );
+                    // Switch to Light theme + Typst language via Compartment!
+                    app.toggle_theme(window, cx);
+                    app.switch_language(code_ide_example::DemoLanguage::Typst, window, cx);
+                })
+                .expect("code_ide folded frame + switch to Typst");
+            draw_frame(ide_win.into(), cx);
+
+            // Hover over a diagnostic on Rust mode, open the bottom Diagnostics Panel, and apply a Quick Fix!
+            ide_win
+                .update(cx, |app, window, cx| {
+                    app.switch_language(code_ide_example::DemoLanguage::Rust, window, cx);
+                    app.editor.update(cx, |ed, cx| {
+                        let first_diag_pos = ed.state().field::<LintField>().diagnostics()[0]
+                            .range
+                            .start;
+                        ed.set_hover_pos(Some(first_diag_pos), cx);
+                        let _ = ed.dispatch(
+                            TransactionSpec::new().effect(ToggleLintPanel),
+                            cx,
+                        );
+                    });
+                })
+                .expect("code_ide hover diagnostic + open lint panel");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    let ed = app.editor.read(cx);
+                    assert!(ed.state().field::<LintField>().panel_open);
+                    assert_eq!(ed.state().facet::<PanelFacet>().len(), 1);
+                    let snap = ed.layout_snapshot().unwrap();
+                    assert!(
+                        !snap.interactive_regions.is_empty(),
+                        "Hovering a diagnostic must render the floating lint hover tooltip in interactive_regions"
+                    );
+                    let before_count = ed.state().field::<LintField>().counts().total();
+                    let diag = ed.state().field::<LintField>().diagnostics()[0].clone();
+                    let fix_spec = (diag.actions[0].apply)(ed.state(), diag.range.clone())
+                        .expect("diagnostic quick-fix spec");
+                    app.editor.update(cx, |ed, cx| {
+                        let _ = ed.dispatch(fix_spec, cx);
+                        let _ = ed.dispatch(
+                            TransactionSpec::new().effect(ToggleLintPanel),
+                            cx,
+                        );
+                    });
+                    assert_eq!(
+                        app.editor.read(cx).state().field::<LintField>().counts().total(),
+                        before_count - 1,
+                        "Applying quick fix must resolve that diagnostic"
+                    );
+                    app.switch_language(code_ide_example::DemoLanguage::Typst, window, cx);
+                })
+                .expect("code_ide lint hover tooltip + panel + quick fix verified");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    let ed = app.editor.read(cx);
+                    let tokens = ed.state().field::<SyntaxField>();
+                    assert!(
+                        tokens.iter().any(|t| t.tag == HighlightTag::Heading),
+                        "Switching to Typst via Compartment must emit Heading tokens immediately"
+                    );
+                    // FoldAll -> draw -> UnfoldAll -> auto-close bracket edit
+                    app.toggle_fold_all(window, cx);
+                })
+                .expect("code_ide Typst tokens + fold all");
+            draw_frame(ide_win.into(), cx);
+
+            ide_win
+                .update(cx, |app, window, cx| {
+                    assert!(
+                        !app.editor
+                            .read(cx)
+                            .state()
+                            .field::<FoldField>()
+                            .spans()
+                            .is_empty(),
+                        "FoldAll must fold Typst blocks"
+                    );
+                    app.toggle_fold_all(window, cx);
+                    app.editor.update(cx, |ed, cx| {
+                        let eof = ed.state().doc().len_bytes();
+                        let _ = ed.dispatch(
+                            TransactionSpec::new()
+                                .insert(eof, "(")
+                                .cursor(eof + 1)
+                                .user_event(UserEvent::input_type()),
+                            cx,
+                        );
+                        assert!(
+                            ed.state().doc().to_string().ends_with("()"),
+                            "close_brackets must auto-close `(` into `()`"
+                        );
+                        // Verify auto_indent splits empty `(|)` across lines cleanly!
+                        let mid = ed.state().doc().len_bytes() - 1;
+                        let _ = ed.dispatch(
+                            TransactionSpec::new()
+                                .insert(mid, "\n")
+                                .cursor(mid + 1)
+                                .user_event(UserEvent::input_type()),
+                            cx,
+                        );
+                        assert!(
+                            ed.state().doc().to_string().ends_with("(\n    \n)"),
+                            "auto_indent must split `(|)` with 4-space indented middle line"
+                        );
+                        // Clear document completely to exercise empty-doc placeholder() rendering!
+                        let total = ed.state().doc().len_bytes();
+                        let _ = ed.dispatch(TransactionSpec::new().delete(0..total), cx);
+                    });
+                })
+                .expect("code_ide unfold all + close_brackets + auto_indent + placeholder verified");
+            draw_frame(ide_win.into(), cx);
 
             cx.update(|cx| cx.quit());
         })

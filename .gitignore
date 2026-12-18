@@ -3,3 +3,5 @@
 /website/dist
 /website/.astro
 /website/public/api
+/website/public/demo
+/website/demo-wasm/target

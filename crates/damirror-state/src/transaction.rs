@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::change::{ChangeSet, ChangeSpec};
-use crate::field::StateField;
+use crate::field::{FieldId, StateField, StateFieldKey};
 use crate::selection::EditorSelection;
 use crate::state::EditorState;
 use crate::text::Text;
@@ -241,7 +241,7 @@ pub struct Transaction {
     pub(crate) annotations: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     pub(crate) reconfigured: bool,
     pub(crate) scroll_into_view: bool,
-    pub(crate) partial_fields: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    pub(crate) partial_fields: HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
     pub(crate) new_state: Option<EditorState>,
 }
 
@@ -349,7 +349,23 @@ impl Transaction {
             return state.try_field::<F>();
         }
         self.partial_fields
-            .get(&TypeId::of::<F>())
+            .get(&FieldId::Typed(TypeId::of::<F>()))
             .and_then(|v| v.downcast_ref::<F::Value>())
+    }
+
+    /// Reads the newly updated value of a multi-instance [`StateFieldKey`].
+    ///
+    /// Works both inside field `update` callbacks (when declared via `depends_on_key`)
+    /// and after [`EditorState::update`] finishes.
+    pub fn new_field_by_key<T: Clone + Send + Sync + 'static>(
+        &self,
+        key: StateFieldKey<T>,
+    ) -> Option<&T> {
+        if let Some(state) = &self.new_state {
+            return state.try_field_by_key(key);
+        }
+        self.partial_fields
+            .get(&key.field_id())
+            .and_then(|v| v.downcast_ref::<T>())
     }
 }

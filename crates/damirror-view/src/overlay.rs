@@ -121,3 +121,30 @@ impl Facet for TooltipFacet {
 pub fn tooltip(spec: TooltipSpec) -> Extension {
     facet_of::<TooltipFacet>(spec)
 }
+
+// ---------------------------------------------------------------------------
+// Hover Tooltips (`HoverTooltipSource`, `HoverTooltipFacet`, `hover_tooltip`)
+// ---------------------------------------------------------------------------
+
+/// Callback returning an optional floating [`TooltipSpec`] when the pointer hovers
+/// over UTF-8 byte offset `pos` in `state`.
+pub type HoverTooltipSource = Arc<dyn Fn(&EditorState, usize) -> Option<TooltipSpec> + Send + Sync>;
+
+/// Facet collecting pointer-hover tooltip providers (mirroring CodeMirror 6's `hoverTooltip`).
+pub struct HoverTooltipFacet;
+
+impl Facet for HoverTooltipFacet {
+    type Input = HoverTooltipSource;
+    type Output = Vec<HoverTooltipSource>;
+
+    fn combine(inputs: &[&HoverTooltipSource]) -> Vec<HoverTooltipSource> {
+        inputs.iter().map(|s| Arc::clone(s)).collect()
+    }
+}
+
+/// Registers a pointer-hover tooltip provider as an [`Extension`].
+pub fn hover_tooltip(
+    source: impl Fn(&EditorState, usize) -> Option<TooltipSpec> + Send + Sync + 'static,
+) -> Extension {
+    facet_of::<HoverTooltipFacet>(Arc::new(source))
+}

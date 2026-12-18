@@ -22,7 +22,7 @@ use damirror_state::{
 use damirror_view::{
     Decoration, DecorationsFacet, Editor, EditorTheme, EditorView, KeyBinding, MarkStyle,
     PanelPosition, ThemeFacet, ThemeOverride, ViewPlugin, ViewUpdate, Viewport, cursor, keymap,
-    line_wrapping, theme_override, view_plugin,
+    line_wrapping, placeholder, theme_override, view_plugin,
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -545,20 +545,15 @@ impl SearchBarView {
         let host_for_find_prev = self.host.clone();
         let host_for_find_esc = self.host.clone();
 
-        let is_dark = self
-            .host
-            .read(cx)
-            .state()
-            .facet::<ThemeFacet>()
-            .background
-            .l
-            < 0.5;
+        let host_theme = self.host.read(cx).state().facet::<ThemeFacet>().clone();
+        let is_dark = host_theme.background.l < 0.5;
         let base_theme = if is_dark {
             EditorTheme::dark()
         } else {
             EditorTheme::light()
         };
         let input_theme = ThemeOverride::colors_from(&base_theme)
+            .font_family(host_theme.font_family.clone())
             .font_size(px(13.0))
             .line_height(px(20.0))
             .padding(px(6.0), px(3.0));
@@ -575,6 +570,7 @@ impl SearchBarView {
                 history(),
                 line_wrapping(false),
                 single_line_filter(),
+                placeholder("Find…"),
                 theme_override(input_theme.clone()),
                 view_plugin(move |_, _| SyncQueryPlugin {
                     host: host_for_find_sync.clone(),
@@ -627,6 +623,7 @@ impl SearchBarView {
                 history(),
                 line_wrapping(false),
                 single_line_filter(),
+                placeholder("Replace…"),
                 theme_override(input_theme),
                 view_plugin(move |_, _| SyncQueryPlugin {
                     host: host_for_rep_sync.clone(),
@@ -916,7 +913,7 @@ impl Render for SearchBarView {
                             let _ = v.dispatch(TransactionSpec::new().effect(CloseSearch), cx);
                         });
                     })
-                    .child("✕"),
+                    .child("×"),
             )
     }
 }
@@ -1009,6 +1006,82 @@ pub fn search() -> Extension {
         search_keymap(),
     )
         .into_extension()
+}
+
+// ---------------------------------------------------------------------------
+// `highlight_selection_matches()` ViewPlugin
+// ---------------------------------------------------------------------------
+
+struct SelectionMatchesPlugin;
+
+impl ViewPlugin for SelectionMatchesPlugin {
+    fn decorations(
+        &self,
+        state: &EditorState,
+        viewport: Viewport,
+        is_focused: bool,
+    ) -> Option<RangeSet<Decoration>> {
+        if !is_focused || state.selection().ranges().len() != 1 {
+            return None;
+        }
+        let main = state.selection().main();
+        if main.is_empty() {
+            return None;
+        }
+        let sel_range = main.as_range();
+        let needle = state.doc().slice_str(sel_range.clone()).into_owned();
+        if needle.len() < 2
+            || needle.len() > 120
+            || needle.contains('\n')
+            || needle.trim().is_empty()
+        {
+            return None;
+        }
+
+        let whole_word = needle.chars().all(is_word_char);
+        let query = SearchQuery::new(needle)
+            .case_sensitive(true)
+            .whole_word(whole_word);
+        let matches = find_all_matches(state.doc(), &query);
+        if matches.len() <= 1 {
+            return None;
+        }
+
+        let is_dark = state.facet::<ThemeFacet>().background.l < 0.5;
+        let bg = if is_dark {
+            rgba(0x94e2d52c).into()
+        } else {
+            rgba(0x0969da1e).into()
+        };
+        let has_viewport = viewport.to > viewport.from;
+
+        let mut entries = Vec::new();
+        for m in matches {
+            if m == sel_range {
+                continue;
+            }
+            if has_viewport && (m.end < viewport.from || m.start > viewport.to) {
+                continue;
+            }
+            entries.push(RangeEntry::new(
+                m.start,
+                m.end,
+                Decoration::Mark(MarkStyle::default().with_background(bg)),
+            ));
+        }
+
+        if entries.is_empty() {
+            None
+        } else {
+            Some(RangeSet::of(entries))
+        }
+    }
+}
+
+/// Highlights all other occurrences of the currently selected word/text inside the
+/// visible viewport (mirroring CodeMirror 6's `highlightSelectionMatches`).
+pub fn highlight_selection_matches() -> Extension {
+    view_plugin(|_, _| SelectionMatchesPlugin)
 }
 
 #[cfg(test)]

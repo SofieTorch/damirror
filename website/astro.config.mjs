@@ -3,15 +3,16 @@ import starlight from '@astrojs/starlight';
 
 const siteUrl = process.env.SITE_URL || 'https://sofietorch.github.io';
 const basePath = process.env.BASE_PATH || '';
+const isDevPreview = process.env.DOCS_CHANNEL === 'dev' || basePath.endsWith('/dev');
 
 export default defineConfig({
   site: siteUrl,
   base: basePath || '/',
   integrations: [
     starlight({
-      title: 'damirror',
+      title: isDevPreview ? 'damirror · dev' : 'damirror',
       description:
-        'An extensible, CodeMirror 6-inspired text and rich-document editor component in Rust for stock GPUI.',
+        'A modular, GPU-rendered text and rich-document editor component in pure Rust for stock GPUI.',
       customCss: ['./src/styles/custom.css'],
       social: [
         {
@@ -48,6 +49,8 @@ export default defineConfig({
             { label: '2. Live Preview & Mixed Font Sizes', slug: 'tutorials/live-preview' },
             { label: '3. Interactive GPUI Widgets', slug: 'tutorials/interactive-widgets' },
             { label: '4. Autocomplete & Search', slug: 'tutorials/autocomplete-and-search' },
+            { label: '5. Syntax Highlighting & Folding', slug: 'tutorials/syntax-and-folding' },
+            { label: '6. Diagnostics & Quick Fixes', slug: 'tutorials/diagnostics-and-linting' },
           ],
         },
         {

@@ -7,6 +7,7 @@
     "dev": "astro dev",
     "build": "astro build",
     "build:api": "cd .. && cargo doc --workspace --no-deps && rm -rf website/public/api && mkdir -p website/public/api && cp -R target/doc/* website/public/api/",
+    "build:demo": "cargo build --manifest-path demo-wasm/Cargo.toml --target wasm32-unknown-unknown --release && rm -rf public/demo && mkdir -p public/demo && wasm-bindgen --target web --no-typescript --out-dir public/demo demo-wasm/target/wasm32-unknown-unknown/release/damirror_web_demo.wasm && cp demo-wasm/index.html public/demo/index.html",
     "preview": "astro preview"
   },
   "dependencies": {

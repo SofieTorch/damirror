@@ -42,17 +42,20 @@ pub fn default_keymap() -> Extension {
         }),
         // Basic editing keys
         KeyBinding::new("Backspace", |view, _, cx| {
-            let spec = editing::delete_backward_spec(view.state());
+            let decos = view.plugin_decorations(true);
+            let spec = editing::delete_backward_with_decorations_spec(view.state(), &decos);
             let _ = view.dispatch(spec, cx);
             true
         }),
         KeyBinding::new("Shift-Backspace", |view, _, cx| {
-            let spec = editing::delete_backward_spec(view.state());
+            let decos = view.plugin_decorations(true);
+            let spec = editing::delete_backward_with_decorations_spec(view.state(), &decos);
             let _ = view.dispatch(spec, cx);
             true
         }),
         KeyBinding::new("Delete", |view, _, cx| {
-            let spec = editing::delete_forward_spec(view.state());
+            let decos = view.plugin_decorations(true);
+            let spec = editing::delete_forward_with_decorations_spec(view.state(), &decos);
             let _ = view.dispatch(spec, cx);
             true
         }),
@@ -71,24 +74,97 @@ pub fn default_keymap() -> Extension {
             let _ = view.dispatch(spec, cx);
             true
         }),
+        KeyBinding::new("Shift-Tab", |view, _, cx| {
+            if let Some(spec) = editing::indent_less_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        // Block indentation, line moving/duplication & line commenting
+        KeyBinding::new("Mod-]", |view, _, cx| {
+            let spec = editing::indent_more_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
+        KeyBinding::new("Mod-[", |view, _, cx| {
+            if let Some(spec) = editing::indent_less_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        KeyBinding::new("Mod-/", |view, _, cx| {
+            let spec = editing::toggle_line_comment_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
+        KeyBinding::new("Alt-Up", |view, _, cx| {
+            if let Some(spec) = editing::move_line_up_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        KeyBinding::new("Alt-Down", |view, _, cx| {
+            if let Some(spec) = editing::move_line_down_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        KeyBinding::new("Shift-Alt-Up", |view, _, cx| {
+            let spec = editing::copy_line_up_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
+        KeyBinding::new("Shift-Alt-Down", |view, _, cx| {
+            let spec = editing::copy_line_down_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
         // Character horizontal motion
         KeyBinding::new("Left", |view, _, cx| {
-            let spec = editing::move_horizontal_spec(view.state(), true, false, false);
+            let decos = view.plugin_decorations(true);
+            let spec = editing::move_horizontal_with_decorations_spec(
+                view.state(),
+                &decos,
+                true,
+                false,
+                false,
+            );
             let _ = view.dispatch(spec, cx);
             true
         }),
         KeyBinding::new("Shift-Left", |view, _, cx| {
-            let spec = editing::move_horizontal_spec(view.state(), true, false, true);
+            let decos = view.plugin_decorations(true);
+            let spec = editing::move_horizontal_with_decorations_spec(
+                view.state(),
+                &decos,
+                true,
+                false,
+                true,
+            );
             let _ = view.dispatch(spec, cx);
             true
         }),
         KeyBinding::new("Right", |view, _, cx| {
-            let spec = editing::move_horizontal_spec(view.state(), false, false, false);
+            let decos = view.plugin_decorations(true);
+            let spec = editing::move_horizontal_with_decorations_spec(
+                view.state(),
+                &decos,
+                false,
+                false,
+                false,
+            );
             let _ = view.dispatch(spec, cx);
             true
         }),
         KeyBinding::new("Shift-Right", |view, _, cx| {
-            let spec = editing::move_horizontal_spec(view.state(), false, false, true);
+            let decos = view.plugin_decorations(true);
+            let spec = editing::move_horizontal_with_decorations_spec(
+                view.state(),
+                &decos,
+                false,
+                false,
+                true,
+            );
             let _ = view.dispatch(spec, cx);
             true
         }),
@@ -196,7 +272,7 @@ pub fn default_keymap() -> Extension {
         }),
     ];
 
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") || cfg!(target_arch = "wasm32") {
         bindings.extend([
             KeyBinding::new("Alt-Backspace", |view, _, cx| {
                 let spec = editing::delete_word_backward_spec(view.state());
@@ -209,22 +285,50 @@ pub fn default_keymap() -> Extension {
                 true
             }),
             KeyBinding::new("Alt-Left", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), true, true, false);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    true,
+                    true,
+                    false,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),
             KeyBinding::new("Alt-Shift-Left", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), true, true, true);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    true,
+                    true,
+                    true,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),
             KeyBinding::new("Alt-Right", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), false, true, false);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    false,
+                    true,
+                    false,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),
             KeyBinding::new("Alt-Shift-Right", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), false, true, true);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    false,
+                    true,
+                    true,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),
@@ -269,7 +373,8 @@ pub fn default_keymap() -> Extension {
                 true
             }),
         ]);
-    } else {
+    }
+    if !cfg!(target_os = "macos") || cfg!(target_arch = "wasm32") {
         bindings.extend([
             KeyBinding::new("Ctrl-Backspace", |view, _, cx| {
                 let spec = editing::delete_word_backward_spec(view.state());
@@ -277,22 +382,50 @@ pub fn default_keymap() -> Extension {
                 true
             }),
             KeyBinding::new("Ctrl-Left", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), true, true, false);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    true,
+                    true,
+                    false,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),
             KeyBinding::new("Ctrl-Shift-Left", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), true, true, true);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    true,
+                    true,
+                    true,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),
             KeyBinding::new("Ctrl-Right", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), false, true, false);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    false,
+                    true,
+                    false,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),
             KeyBinding::new("Ctrl-Shift-Right", |view, _, cx| {
-                let spec = editing::move_horizontal_spec(view.state(), false, true, true);
+                let decos = view.plugin_decorations(true);
+                let spec = editing::move_horizontal_with_decorations_spec(
+                    view.state(),
+                    &decos,
+                    false,
+                    true,
+                    true,
+                );
                 let _ = view.dispatch(spec, cx);
                 true
             }),

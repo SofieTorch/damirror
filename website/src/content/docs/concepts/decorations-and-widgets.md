@@ -1,49 +1,38 @@
 ---
 title: Decorations, Widgets & Overlays
-description: Understand the four decoration variants and four GPUI widget mounting slots in damirror-view.
+description: Style text, hide markup, embed live GPUI widgets inline or between lines, and mount panels, gutters, and floating tooltips.
 ---
 
-`damirror-view` renders custom syntax styling and interactive GPUI components purely through **four decoration variants** and **four GPUI mounting slots**.
+`damirror` lets plugins layer text styling and GPUI elements over plain text without modifying the underlying UTF-8 document on disk.
 
-## The Four `Decoration` Variants
+## Four Ways to Decorate Text
 
-```rust
-pub enum Decoration {
-    /// Inline style override (color, weight, italic, background, font_family,
-    /// font_size, underline, strikethrough).
-    Mark(MarkStyle),
+Every visual change inside the document area comes from one of four `Decoration` variants:
 
-    /// Whole-line styling (base font_size, line_height, padding, background, left border).
-    Line(LineStyle),
+1. **Style a span (`Decoration::Mark`)** — Change foreground color, font weight, italics, background tint, font family, inline font size, underline (solid or wavy), or strikethrough over a byte range.
+2. **Style a whole line (`Decoration::Line`)** — Set a line's base font size, line height, vertical padding, background tint, or left accent border (great for headings, blockquotes, and fenced code blocks).
+3. **Insert a widget (`Decoration::widget` / `Decoration::block_widget`)** — Place a live GPUI `Widget` at a point without hiding any text — either inline inside a sentence or as a full-width block above or below a line.
+4. **Hide or replace a range (`Decoration::replace` / `Decoration::replace_block`)** — Hide a span of raw text, optionally rendering a GPUI `Widget` in its place.
+   - Pass `None` to hide raw markup like `= ` or `**` until the cursor touches it.
+   - Pass `Some(widget)` inline to turn `- [ ]` into a clickable checkbox.
+   - Use `Decoration::replace_block(Some(widget))` to collapse multiple lines into a full-width card or a clickable `⋯ 12 lines` code-fold pill.
 
-    /// Inserts an interactive GPUI Widget at a point without consuming text.
-    /// `block: false` = inline inside a row; `block: true` = above (`side < 0`) or below (`side >= 0`) a line.
-    Widget { widget: Arc<dyn Widget>, side: i32, block: bool },
+## Where Plugins Can Mount GPUI Elements
 
-    /// Hides a range of text, optionally displaying a Widget in its place.
-    /// Used for live-preview syntax hiding, inline checkboxes, folds, or block cards.
-    Replace { widget: Option<Arc<dyn Widget>>, inclusive: bool, block: bool },
-}
-```
+Beyond styling text, plugins have five dedicated UI slots around and inside the editor:
 
-Convenience constructors:
-- `Decoration::replace(None)` — hide an inline range (e.g., `= ` or `**`).
-- `Decoration::replace(Some(widget))` — replace an inline range with an interactive GPUI widget (e.g., `- [ ]` → checkbox).
-- `Decoration::replace_block(Some(widget))` — collapse one or more whole lines into a full-width GPUI block widget (e.g., `#flashcard(...)` → card).
-- `Decoration::widget(widget, side)` / `Decoration::block_widget(widget, side)` — insert without hiding text.
+| Slot | How it flows | Best for |
+| :--- | :--- | :--- |
+| **Inline widget** | Flows horizontally inside a text row | Checkboxes, inline pills, color swatches, compact badges |
+| **Block widget** | Takes full width above, below, or replacing lines | Flashcards, code-fold summaries, rendered tables, callouts |
+| **Gutter marker** | Sits in a column left of the text | Line numbers, clickable fold arrows, severity icons, custom breakpoint widgets (`GutterMarker::widget`) |
+| **Docked panel** | Resizes the editor viewport from top or bottom | Find & Replace bars, status strips, docked diagnostics drawers |
+| **Floating tooltip** | Anchors to a document offset above or below text | Autocomplete menus, `/` slash commands, hover diagnostic cards |
 
-## The Four GPUI Mounting Slots
+## Interactive Widgets Without Borrow Conflicts
 
-| Slot | How Plugins Contribute | Reflows Text? | Typical Use Cases |
-| :--- | :--- | :---: | :--- |
-| **Inline Widget** | `Decoration::Widget` / `Replace` (`block: false`) | Horizontally | Clickable checkboxes, inline math, pills, color swatches |
-| **Block Widget** | `Decoration::Widget` / `Replace` (`block: true`) | Vertically | Flashcards, rendered tables, callouts, embedded charts |
-| **Docked Panel** | `PanelFacet` (stateless) or `ViewPlugin::panel` (stateful `Entity`) | Resizes viewport | Find & Replace bar, status/study deck strip, lint drawer |
-| **Floating Overlay** | `TooltipFacet` (`TooltipSpec::below` / `above`) | No (floats on top) | Autocomplete dropdown, `/` slash commands, hover docs |
+Every widget, panel, and tooltip builder receives two arguments: the current immutable `state: &EditorState` and a handle `view: &Entity<EditorView>`.
 
-## GPUI Entity Safety
-
-`Panel::to_element`, `Widget::to_element`, and `TooltipSpec::build` all receive the current immutable `state: &EditorState` directly alongside `view: &Entity<EditorView>`:
-- Read document/facet/field data from `state` inside `to_element`.
-- Clone `view` into `.on_mouse_down(...)` callbacks to dispatch transactions back into the editor.
-- All inline widgets, block widgets, and tooltips are automatically registered in `LayoutSnapshot::interactive_regions`, so clicking interactive controls never hijacks the editor cursor behind them.
+- Read document text, selections, and plugin fields straight from `state` while constructing your GPUI elements.
+- Clone `view` into `.on_mouse_down(...)` callbacks whenever a button needs to dispatch a transaction back into the editor.
+- Click targets inside widgets and floating tooltips are tracked automatically, so clicking a button inside a card or a quick-fix tooltip never moves the text cursor behind it.

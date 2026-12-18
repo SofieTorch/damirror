@@ -10,20 +10,24 @@ use damirror_state::{
     TransactionSpec, UserEvent, facet_of,
 };
 use gpui::{
-    App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, RenderOnce, ScrollDelta, ScrollEvent,
-    StyleRefinement, Styled, Subscription, Window, div, px,
+    App, Context, CursorStyle, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderOnce, ScrollDelta,
+    ScrollEvent, StyleRefinement, Styled, Subscription, Window, div, point, px,
 };
 
 use crate::cursor::{self, TripleClickBehavior, TripleClickBehaviorFacet};
 use crate::decoration::{Decoration, DecorationsFacet};
 use crate::element::EditorElement;
+use crate::events::{
+    DropHandlersFacet, EditorDropEvent, EditorPointerEvent, PointerEventKind, PointerHandlersFacet,
+};
+use crate::gutter::GutterFacet;
 use crate::keymap::KeymapFacet;
 use crate::layout::{HeightMap, LayoutSnapshot};
-use crate::overlay::{Panel, PanelFacet, PanelPosition};
+use crate::overlay::{HoverTooltipFacet, Panel, PanelFacet, PanelPosition};
 use crate::plugin::{ViewPlugin, ViewPluginSpec, Viewport};
-use crate::theme::ThemeFacet;
+use crate::theme::{ScrollPastEndFacet, ThemeFacet};
 use damirror_state::RangeSet;
 
 // ---------------------------------------------------------------------------
@@ -101,6 +105,24 @@ pub fn click_adds_selection_when(
     facet_of::<ClickAddsSelectionFacet>(Arc::new(predicate))
 }
 
+/// Facet enabling `Alt+Drag` rectangular / column box multi-cursor selection
+/// (mirroring CodeMirror 6's `rectangularSelection`).
+pub struct RectangularSelectionFacet;
+
+impl Facet for RectangularSelectionFacet {
+    type Input = bool;
+    type Output = bool;
+
+    fn combine(inputs: &[&bool]) -> bool {
+        inputs.first().copied().copied().unwrap_or(false)
+    }
+}
+
+/// Opt-in extension enabling `Alt+Drag` rectangular / column selection across lines.
+pub fn rectangular_selection() -> Extension {
+    facet_of::<RectangularSelectionFacet>(true)
+}
+
 /// GPUI event emitted by [`EditorView`] for `cx.subscribe(...)` consumers.
 #[derive(Clone)]
 pub enum EditorEvent {
@@ -109,12 +131,13 @@ pub enum EditorEvent {
     Blur,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DragGranularity {
     Char,
     Word,
     VisualLine,
     LogicalLine,
+    Rectangular { anchor_pos: Point<Pixels> },
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +165,8 @@ pub struct EditorView {
     pub(crate) caret_visible: bool,
     pub(crate) blink_epoch: u64,
     pub(crate) pending_scroll_into_view: bool,
+    pub(crate) hover_pos: Option<usize>,
+    pub(crate) pending_chord: Vec<gpui::Keystroke>,
     pub(crate) viewport: Viewport,
     plugins: Vec<(u64, Box<dyn ViewPlugin>)>,
     _subscriptions: Vec<Subscription>,
@@ -169,6 +194,7 @@ impl EditorView {
             this.caret_visible = false;
             this.drag_state = None;
             this.marked_range = None;
+            this.pending_chord.clear();
             cx.emit(EditorEvent::Blur);
             cx.notify();
         });
@@ -185,6 +211,8 @@ impl EditorView {
             caret_visible: true,
             blink_epoch: 0,
             pending_scroll_into_view: false,
+            hover_pos: None,
+            pending_chord: Vec::new(),
             viewport: Viewport::default(),
             plugins,
             _subscriptions: vec![on_focus, on_blur],
@@ -207,21 +235,52 @@ impl EditorView {
     }
 
     /// Collects view-scoped decorations from all active [`ViewPlugin`]s.
-    pub(crate) fn collect_plugin_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
+    pub fn plugin_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
         self.plugins
             .iter()
             .filter_map(|(_, plugin)| plugin.decorations(&self.state, self.viewport, is_focused))
             .collect()
     }
 
+    /// Adjusts a horizontal cursor movement from `prev_pos` to `target_pos` so it skips
+    /// cleanly across [`AtomicRanges`](damirror_state::AtomicRanges), state-level
+    /// [`DecorationsFacet`] replacements, and active [`ViewPlugin`] replacements.
+    pub fn skip_atomic_ranges(
+        &self,
+        prev_pos: usize,
+        target_pos: usize,
+        moving_left: bool,
+    ) -> usize {
+        let plugin_decos = self.plugin_decorations(true);
+        crate::display_map::skip_atomic_ranges_with(
+            &self.state,
+            &plugin_decos,
+            prev_pos,
+            target_pos,
+            moving_left,
+        )
+    }
+
     /// Combines view-scoped [`ViewPlugin`] decorations with state-level [`DecorationsFacet`] sets.
     pub(crate) fn collect_all_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
         let state_decorations = self.state.facet::<DecorationsFacet>();
-        let plugin_decorations = self.collect_plugin_decorations(is_focused);
+        let plugin_decorations = self.plugin_decorations(is_focused);
         let mut all = Vec::with_capacity(state_decorations.len() + plugin_decorations.len());
         all.extend(plugin_decorations);
         all.extend(state_decorations.iter().cloned());
         all
+    }
+
+    /// Returns the buffered prefix keystrokes of an in-progress key chord (empty when idle).
+    #[inline]
+    pub fn pending_chord(&self) -> &[gpui::Keystroke] {
+        &self.pending_chord
+    }
+
+    /// Cancels any in-progress key chord.
+    #[inline]
+    pub fn clear_pending_chord(&mut self) {
+        self.pending_chord.clear();
     }
 
     /// Updates the cached [`Viewport`] and notifies active [`ViewPlugin`]s if it changed.
@@ -248,6 +307,21 @@ impl EditorView {
     #[inline]
     pub fn layout_snapshot(&self) -> Option<&LayoutSnapshot> {
         self.layout_snapshot.as_ref()
+    }
+
+    /// Returns the document byte offset currently hovered by the pointer, if any.
+    #[inline]
+    pub fn hover_pos(&self) -> Option<usize> {
+        self.hover_pos
+    }
+
+    /// Sets (or clears) the hovered document byte offset for [`HoverTooltipFacet`] providers.
+    pub fn set_hover_pos(&mut self, pos: Option<usize>, cx: &mut Context<Self>) {
+        let clamped = pos.map(|p| self.state.doc().floor_char_boundary(p));
+        if self.hover_pos != clamped {
+            self.hover_pos = clamped;
+            cx.notify();
+        }
     }
 
     /// Computes a [`TransactionSpec`] moving every cursor vertically by `row_steps` visual rows.
@@ -336,6 +410,7 @@ impl EditorView {
                 .reset(next_state.doc().len_lines(), theme.line_height);
             self.doc_version = self.doc_version.wrapping_add(1);
         } else if tr.doc_changed() {
+            self.hover_pos = None;
             let theme = next_state.facet::<ThemeFacet>();
             self.height_map.apply_changes(
                 start_state.doc(),
@@ -398,6 +473,15 @@ impl EditorView {
         self.scroll_y
     }
 
+    pub(crate) fn extra_scroll_padding(&self, viewport_h: Pixels) -> Pixels {
+        if *self.state.facet::<ScrollPastEndFacet>() {
+            let theme = self.state.facet::<ThemeFacet>();
+            (viewport_h - theme.line_height - theme.padding_y * 2.0).max(px(0.0))
+        } else {
+            px(0.0)
+        }
+    }
+
     /// Scrolls vertically by `delta_y` pixels (positive scrolls down), clamped to content bounds.
     pub fn scroll_by(&mut self, delta_y: Pixels, cx: &mut Context<Self>) {
         let viewport_h = self
@@ -406,7 +490,9 @@ impl EditorView {
             .map(|s| s.viewport_height)
             .unwrap_or(px(0.0));
         let theme = self.state.facet::<ThemeFacet>();
-        let content_h = self.height_map.total_height() + theme.padding_y * 2.0;
+        let content_h = self.height_map.total_height()
+            + theme.padding_y * 2.0
+            + self.extra_scroll_padding(viewport_h);
         let max_scroll = (content_h - viewport_h).max(px(0.0));
         let next = (self.scroll_y + delta_y).clamp(px(0.0), max_scroll);
         if (f32::from(next) - f32::from(self.scroll_y)).abs() > 0.01 {
@@ -447,7 +533,9 @@ impl EditorView {
         if row_top_doc < visible_top {
             self.scroll_y = row_top_doc.max(px(0.0));
         } else if row_bottom_doc > visible_bottom {
-            let max_scroll = (self.height_map.total_height() + theme.padding_y * 2.0
+            let max_scroll = (self.height_map.total_height()
+                + theme.padding_y * 2.0
+                + self.extra_scroll_padding(viewport_height)
                 - viewport_height)
                 .max(px(0.0));
             self.scroll_y = (row_bottom_doc - (viewport_height - theme.padding_y * 2.0))
@@ -487,6 +575,64 @@ impl EditorView {
     // Mouse & Keyboard Event Handlers
     // -----------------------------------------------------------------------
 
+    fn dispatch_pointer_event(
+        &mut self,
+        event: &EditorPointerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let handlers = self.state.facet::<PointerHandlersFacet>();
+        for handler in handlers.iter() {
+            if handler(event, self, window, cx) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn pointer_doc_pos(&self, snapshot: &LayoutSnapshot, position: Point<Pixels>) -> Option<usize> {
+        if snapshot.bounds.contains(&position)
+            && !snapshot.is_point_in_interactive_region(position)
+            && snapshot.gutter_hit_at(position).is_none()
+        {
+            Some(
+                snapshot
+                    .hit_test_point(position, self.state.doc())
+                    .doc_offset,
+            )
+        } else {
+            None
+        }
+    }
+
+    fn on_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handlers = self.state.facet::<DropHandlersFacet>();
+        if handlers.is_empty() {
+            return;
+        }
+        let position = window.mouse_position();
+        let pos = self
+            .layout_snapshot
+            .clone()
+            .and_then(|snap| self.pointer_doc_pos(&snap, position));
+        let drop_ev = EditorDropEvent {
+            paths: paths.paths().to_vec(),
+            pos,
+            position,
+        };
+        for handler in handlers.iter() {
+            if handler(&drop_ev, self, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+        }
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -495,6 +641,7 @@ impl EditorView {
     ) {
         window.focus(&self.focus_handle, cx);
         self.marked_range = None;
+        self.pending_chord.clear();
 
         let Some(snapshot) = self.layout_snapshot.clone() else {
             return;
@@ -503,9 +650,49 @@ impl EditorView {
         if snapshot.is_point_in_interactive_region(event.position) {
             return;
         }
+        // Dispatch left-clicks on pluggable gutter columns (e.g., fold/unfold chevron, breakpoints).
+        if event.button == MouseButton::Left
+            && let Some(ghit) = snapshot.gutter_hit_at(event.position)
+        {
+            let gutters = self.state.facet::<GutterFacet>();
+            if let Some(g) = gutters.get(ghit.gutter_index).cloned()
+                && g.on_click(ghit.line_info, self, window, cx)
+            {
+                self.drag_state = None;
+                return;
+            }
+        }
+
+        // Dispatch general plugin pointer handlers (`PointerHandlersFacet`) before default selection.
+        if !self.state.facet::<PointerHandlersFacet>().is_empty() {
+            let ptr_ev = EditorPointerEvent {
+                kind: PointerEventKind::MouseDown,
+                pos: self.pointer_doc_pos(&snapshot, event.position),
+                position: event.position,
+                modifiers: event.modifiers,
+                button: Some(event.button),
+                click_count: event.click_count,
+            };
+            if self.dispatch_pointer_event(&ptr_ev, window, cx) {
+                self.drag_state = None;
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        // Default caret / drag selection only runs for primary (left) button clicks.
+        if event.button != MouseButton::Left {
+            return;
+        }
+
         let hit = snapshot.hit_test_point(event.position, self.state.doc());
         let offset = hit.doc_offset;
         let affinity = hit.affinity;
+
+        let rect_drag = *self.state.facet::<RectangularSelectionFacet>()
+            && event.modifiers.alt
+            && !event.modifiers.control
+            && !event.modifiers.platform;
 
         // Multi-cursor opt-in via `ClickAddsSelectionFacet` (e.g., `Alt+Click`).
         let adds_cursor = self
@@ -525,7 +712,36 @@ impl EditorView {
                     .user_event(UserEvent::select()),
                 cx,
             );
-            self.drag_state = None;
+            self.drag_state = if rect_drag {
+                Some(DragState {
+                    granularity: DragGranularity::Rectangular {
+                        anchor_pos: event.position,
+                    },
+                    anchor_range: offset..offset,
+                })
+            } else {
+                None
+            };
+            return;
+        }
+
+        if rect_drag {
+            let sel = EditorSelection::create(
+                [SelectionRange::cursor_with_affinity(offset, affinity)],
+                0,
+            );
+            let _ = self.dispatch(
+                TransactionSpec::new()
+                    .selection(sel)
+                    .user_event(UserEvent::select()),
+                cx,
+            );
+            self.drag_state = Some(DragState {
+                granularity: DragGranularity::Rectangular {
+                    anchor_pos: event.position,
+                },
+                anchor_range: offset..offset,
+            });
             return;
         }
 
@@ -642,8 +858,45 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.state.facet::<PointerHandlersFacet>().is_empty()
+            && let Some(snapshot) = self.layout_snapshot.clone()
+        {
+            let ptr_ev = EditorPointerEvent {
+                kind: PointerEventKind::MouseMove,
+                pos: self.pointer_doc_pos(&snapshot, event.position),
+                position: event.position,
+                modifiers: event.modifiers,
+                button: event.pressed_button,
+                click_count: 0,
+            };
+            if self.dispatch_pointer_event(&ptr_ev, window, cx) {
+                return;
+            }
+        }
+
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag_state = None;
+            if !self.state.facet::<HoverTooltipFacet>().is_empty()
+                && let Some(snapshot) = self.layout_snapshot.clone()
+            {
+                if snapshot.is_point_in_interactive_region(event.position) {
+                    // Preserve active hover tooltip while the pointer moves inside it
+                    // (e.g., to click a quick-fix action button).
+                    return;
+                }
+                let next_hover = if snapshot.bounds.contains(&event.position)
+                    && snapshot.gutter_hit_at(event.position).is_none()
+                {
+                    let hit = snapshot.hit_test_point(event.position, self.state.doc());
+                    Some(hit.doc_offset)
+                } else {
+                    None
+                };
+                if next_hover != self.hover_pos {
+                    self.hover_pos = next_hover;
+                    cx.notify();
+                }
+            }
             return;
         }
         let Some(drag) = self.drag_state.clone() else {
@@ -652,6 +905,49 @@ impl EditorView {
         let Some(snapshot) = self.layout_snapshot.clone() else {
             return;
         };
+
+        if let DragGranularity::Rectangular { anchor_pos } = drag.granularity {
+            let min_x = anchor_pos.x.min(event.position.x);
+            let max_x = anchor_pos.x.max(event.position.x);
+            let min_y = anchor_pos.y.min(event.position.y);
+            let max_y = anchor_pos.y.max(event.position.y);
+            let left_to_right = event.position.x >= anchor_pos.x;
+
+            let doc = self.state.doc();
+            let mut ranges = Vec::new();
+            for vr in &snapshot.visual_rows {
+                let row_bottom = vr.y_top + vr.height;
+                if row_bottom >= min_y && vr.y_top <= max_y {
+                    let mid_y = vr.y_top + vr.height * 0.5;
+                    let left_hit = snapshot.hit_test_point(point(min_x, mid_y), doc);
+                    let right_hit = snapshot.hit_test_point(point(max_x, mid_y), doc);
+                    let range = if left_to_right {
+                        SelectionRange::range(left_hit.doc_offset, right_hit.doc_offset)
+                    } else {
+                        SelectionRange::range(right_hit.doc_offset, left_hit.doc_offset)
+                    };
+                    ranges.push(range);
+                }
+            }
+            if !ranges.is_empty() {
+                let main_idx = if event.position.y >= anchor_pos.y {
+                    ranges.len() - 1
+                } else {
+                    0
+                };
+                let sel = EditorSelection::create(ranges, main_idx);
+                if sel != *self.state.selection() {
+                    let _ = self.dispatch(
+                        TransactionSpec::new()
+                            .selection(sel)
+                            .user_event(UserEvent::select())
+                            .scroll_into_view(true),
+                        cx,
+                    );
+                }
+            }
+            return;
+        }
 
         let hit = snapshot.hit_test_point(event.position, self.state.doc());
         let offset = hit.doc_offset;
@@ -700,6 +996,7 @@ impl EditorView {
                     (drag.anchor_range.start, hovered.end)
                 }
             }
+            DragGranularity::Rectangular { .. } => return,
         };
 
         let sel = EditorSelection::create(
@@ -722,16 +1019,25 @@ impl EditorView {
         }
     }
 
-    fn on_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.facet::<PointerHandlersFacet>().is_empty()
+            && let Some(snapshot) = self.layout_snapshot.clone()
+        {
+            let ptr_ev = EditorPointerEvent {
+                kind: PointerEventKind::MouseUp,
+                pos: self.pointer_doc_pos(&snapshot, event.position),
+                position: event.position,
+                modifiers: event.modifiers,
+                button: Some(event.button),
+                click_count: event.click_count,
+            };
+            let _ = self.dispatch_pointer_event(&ptr_ev, window, cx);
+        }
         self.drag_state = None;
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_pos = None;
         let theme = self.state.facet::<ThemeFacet>();
         let delta_y = match event.delta {
             ScrollDelta::Pixels(p) => -p.y,
@@ -743,16 +1049,39 @@ impl EditorView {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // While an IME composition is active, let the OS IME handle navigation/confirm keys.
         if self.marked_range.is_some() {
+            self.pending_chord.clear();
             return;
         }
 
-        // Dispatch strictly through `KeymapFacet` (ordered by Precedence + registration order).
+        // Dispatch strictly through `KeymapFacet` (ordered by Precedence + registration order),
+        // supporting both single-stroke bindings (`"Mod-z"`) and multi-stroke chords (`"Ctrl-k Ctrl-s"`).
         let bindings = self.state.facet::<KeymapFacet>();
+        let mut candidate = self.pending_chord.clone();
+        candidate.push(event.keystroke.clone());
+
         for binding in bindings.iter() {
-            if binding.matches(&event.keystroke) && (binding.run)(self, window, cx) {
+            if binding.matches_sequence(&candidate) && (binding.run)(self, window, cx) {
+                self.pending_chord.clear();
                 cx.stop_propagation();
+                cx.notify();
                 return;
             }
+        }
+
+        // If any active binding begins with `candidate`, buffer it and wait for the next stroke.
+        if bindings.iter().any(|b| b.is_prefix_for(&candidate)) {
+            self.pending_chord = candidate;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        // An unbound second stroke (or Escape) cancels the pending chord without leaking text
+        // into the document.
+        if !self.pending_chord.is_empty() {
+            self.pending_chord.clear();
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 }
@@ -815,8 +1144,13 @@ impl Render for EditorView {
             .overflow_hidden()
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_drop(cx.listener(Self::on_external_drop))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(EditorElement::new(entity));
 
@@ -856,11 +1190,19 @@ pub struct Editor {
 
 impl Editor {
     /// Wraps `view` as a styled GPUI element.
+    ///
+    /// Defaults to `size_full()` and `overflow_hidden()`, which callers can override
+    /// via any [`Styled`] method (e.g. `.h(px(28.0))` for a single-line input).
     pub fn new(view: &Entity<EditorView>) -> Self {
-        Self {
+        let mut ed = Self {
             view: view.clone(),
             style: StyleRefinement::default(),
-        }
+        };
+        ed.style.size.width = Some(gpui::relative(1.0).into());
+        ed.style.size.height = Some(gpui::relative(1.0).into());
+        ed.style.overflow.x = Some(gpui::Overflow::Hidden);
+        ed.style.overflow.y = Some(gpui::Overflow::Hidden);
+        ed
     }
 }
 
@@ -872,7 +1214,7 @@ impl Styled for Editor {
 
 impl RenderOnce for Editor {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let mut container = div().overflow_hidden();
+        let mut container = div();
         *container.style() = self.style;
         container.child(self.view)
     }

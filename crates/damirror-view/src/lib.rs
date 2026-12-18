@@ -6,6 +6,7 @@ pub mod cursor;
 pub mod decoration;
 pub mod display_map;
 pub mod element;
+pub mod events;
 pub mod gutter;
 pub mod input;
 pub mod keymap;
@@ -23,26 +24,34 @@ pub use damirror_state as state;
 pub use decoration::{Decoration, DecorationsFacet, LineStyle, MarkStyle, Widget, decorations};
 pub use display_map::{
     AttachedBlockWidget, BlockPlan, BlockReplacement, InlineDeco, LinePiece, LineProjection,
-    skip_atomic_ranges,
+    skip_atomic_ranges, skip_atomic_ranges_with,
 };
 pub use element::EditorElement;
+pub use events::{
+    DropHandlerFn, DropHandlersFacet, EditorDropEvent, EditorPointerEvent, PointerEventKind,
+    PointerHandlerFn, PointerHandlersFacet, on_editor_drop, on_editor_mouse_down,
+    on_editor_mouse_move, on_editor_mouse_up, pointer_handler,
+};
 pub use gutter::{Gutter, GutterFacet, GutterMarker, gutter, line_numbers};
-pub use keymap::{CommandFn, KeyBinding, KeyPattern, KeymapFacet, keymap};
+pub use keymap::{CommandFn, KeyBinding, KeyPattern, KeySequence, KeymapFacet, keymap};
 pub use layout::{
-    CaretGeometry, HeightMap, HitTestResult, InteractiveRegion, LaidOutLine, LayoutSnapshot,
-    LineVisualRow, PreparedInlineWidget, RichSegment, RichVisualRow, VisibleLine, VisualRow,
+    CaretGeometry, GutterHit, HeightMap, HitTestResult, InteractiveRegion, LaidOutLine,
+    LayoutSnapshot, LineVisualRow, PreparedInlineWidget, RichSegment, RichVisualRow, VisibleLine,
+    VisualRow,
 };
 pub use overlay::{
-    Panel, PanelFacet, PanelPosition, TooltipBuilder, TooltipFacet, TooltipSpec, panel, tooltip,
+    HoverTooltipFacet, HoverTooltipSource, Panel, PanelFacet, PanelPosition, TooltipBuilder,
+    TooltipFacet, TooltipSpec, hover_tooltip, panel, tooltip,
 };
 pub use plugin::{
     ViewPlugin, Viewport, highlight_active_line, highlight_active_line_color, view_plugin,
 };
 pub use theme::{
-    EditorTheme, LineWrapping, ThemeFacet, ThemeOverride, line_wrapping, theme, theme_override,
+    EditorTheme, LineWrapping, PlaceholderFacet, ScrollPastEndFacet, ThemeFacet, ThemeOverride,
+    line_wrapping, placeholder, scroll_past_end, theme, theme_override,
 };
 pub use view::{
     ClickAddsSelectionFacet, ClickAddsSelectionFn, Editor, EditorEvent, EditorView,
-    UpdateListenerFacet, ViewUpdate, click_adds_selection, click_adds_selection_when,
-    update_listener,
+    RectangularSelectionFacet, UpdateListenerFacet, ViewUpdate, click_adds_selection,
+    click_adds_selection_when, rectangular_selection, update_listener,
 };

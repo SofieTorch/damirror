@@ -1,17 +1,16 @@
 ---
 title: "3. Interactive GPUI Widgets"
-description: Embed clickable inline checkboxes and flippable block flashcard widgets directly inside damirror documents.
+description: Drop clickable checkboxes, flippable flashcards, and custom GPUI elements directly into your documents.
 ---
 
-Because `Widget::to_element` returns any GPUI `AnyElement`, you can embed buttons, checkboxes, cards, charts, or interactive forms directly inline or between lines — while clicking them mutates plain text (undoable with `Cmd/Ctrl+Z`) or dispatches typed `StateEffect`s.
+Because every `damirror` widget returns an ordinary GPUI `AnyElement`, you can place real buttons, checkboxes, cards, or charts right inside a document. Clicking a widget can rewrite the underlying plain text (so `Cmd/Ctrl+Z` undoes it naturally) or fire a typed `StateEffect` to update UI state like flipping a card.
 
-## Part A: Clickable Inline Checkbox Widget
+## Part 1: A Clickable Inline Checkbox
 
-This inline widget replaces `- [ ]` / `- [x]` via `Decoration::replace(Some(widget))`. `damirror-view` automatically centers it vertically inside the visual row and registers its bounds in `interactive_regions` so clicks toggle the checkbox without dragging text:
+Replacing `- [ ]` or `- [x]` with `Decoration::replace(Some(widget))` swaps those five plain-text characters for a clickable checkbox. `damirror-view` centers it vertically in the line and protects its click area so toggling the box never drags a text selection:
 
 ```rust
 use std::ops::Range;
-use std::sync::Arc;
 use damirror::{EditorState, EditorView, TransactionSpec, UserEvent, Widget};
 use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -73,14 +72,16 @@ impl Widget for CheckboxWidget {
 }
 ```
 
-## Part B: Interactive Block Widget (`Decoration::replace_block`)
+## Part 2: Full-Width Block Widgets
 
-To replace a multi-line syntax block (like `#flashcard(q: "...", a: "...")`) with a full-width interactive card:
+Multi-line syntax blocks — like a `#flashcard(q: "...", a: "...")` note, a Mermaid diagram, or a rendered table — work the same way using `Decoration::replace_block(Some(card_widget))`:
 
-1. **Parse blocks & track UI state in a `StateField`** (e.g., `StudyDocField` holding parsed flashcards + a `HashSet<u64>` of flipped card IDs updated by a typed `ToggleFlashcardFlip(u64)` `StateEffect`).
-2. **Emit `Decoration::replace_block(Some(card_widget))`** from your `ViewPlugin` whenever the cursor is outside `fc.start_line..=fc.end_line`:
-   - `BlockPlan` collapses `start_line..=end_line` into the card's measured height (storing `0.0` in `HeightMap` for hidden continuation lines).
-   - Inside the card's **Flip Card** button, dispatch `TransactionSpec::new().effect(ToggleFlashcardFlip(card_id))`.
-   - Inside the card's **Edit Source** button, focus the editor and dispatch `TransactionSpec::new().cursor(fc.doc_range.start)` — your `ViewPlugin` immediately sees the cursor inside the block and reveals the raw `#flashcard(...)` source!
+1. **Track parsed blocks and UI state in a `StateField`** — for example, a `StudyDocField` holding parsed flashcards alongside a set of flipped card IDs updated via a typed `ToggleFlashcardFlip(u64)` effect.
+2. **Swap source for a card when the cursor is outside the block** — your `ViewPlugin` emits `Decoration::replace_block(Some(card_widget))` spanning the block's byte range.
+3. **Wire up interactive buttons inside the card:**
+   - **Flip Card** dispatches `TransactionSpec::new().effect(ToggleFlashcardFlip(card_id))`.
+   - **Edit Source** focuses the editor and moves the cursor to the start of the block — the `ViewPlugin` immediately reveals the raw `#flashcard(...)` text for editing.
 
-See the complete working implementation in `crates/damirror/examples/typst_studio.rs`.
+You can also render custom GPUI widgets in gutter columns (such as breakpoint dots or git-diff indicators) using `GutterMarker::widget(...)`, or intercept clicks directly on text with `on_editor_mouse_down(...)`.
+
+To see a complete working notebook with checkboxes, flashcards, and a docked study bar, run `cargo run -p damirror --example typst_studio` or inspect `crates/damirror/examples/typst_studio.rs`.

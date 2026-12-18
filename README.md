@@ -2,119 +2,163 @@
 
 [![Crates.io](https://img.shields.io/crates/v/damirror.svg?include_prereleases)](https://crates.io/crates/damirror)
 [![Docs.rs](https://img.shields.io/docsrs/damirror/latest)](https://docs.rs/damirror)
-[![Guides & Tutorials](https://img.shields.io/badge/docs-Starlight-89b4fa)](https://sofietorch.github.io/damirror/)
+[![Documentation](https://img.shields.io/badge/docs-online-89b4fa)](https://sofietorch.github.io/damirror/)
 [![CI](https://github.com/SofieTorch/damirror/actions/workflows/ci.yml/badge.svg)](https://github.com/SofieTorch/damirror/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
 
-An extensible, CodeMirror 6–inspired text & rich-document editor component in Rust for **stock `gpui 0.3.0`** (no GPUI forks).
+A modular text and rich-document editor component in pure Rust for stock [GPUI](https://www.gpui.rs/) (`0.3.0`).
 
-Supports both code editing (syntax highlighting, gutters, keymaps, coalescing undo/redo) and Obsidian-like live-preview editing (Typst/Markdown syntax hiding, mixed inline font sizes, clickable inline GPUI widgets, interactive block cards, docked panels, and anchored floating tooltips) while keeping plain-text files 100% lossless on disk.
+`damirror` separates document state from GPUI rendering so you can compose only the editor features your application needs — from a single-line input or a code editor with syntax highlighting, folding, and diagnostics, to a live-preview notebook with mixed inline font sizes and embedded GPUI widgets. Documents remain plain UTF-8 text on disk regardless of how they are styled on screen.
 
----
-
-## Workspace Crates
-
-### Core (`crates/`)
-| Crate | Purpose |
-| :--- | :--- |
-| [`crates/damirror-state`](crates/damirror-state) | Headless document (`ropey`), `ChangeSet`, `EditorSelection`, `RangeSet`, `StateField`, `Facet`, `StateEffect`, `Compartment`, `Extension` (zero GPUI deps) |
-| [`crates/damirror-view`](crates/damirror-view) | GPUI `EditorView` entity, `Editor` styled wrapper, `HeightMap`, `VisualRow` cursor engine, `LaidOutLine` (`Uniform` + `Rich`), `LineProjection`, `BlockPlan`, `ViewPlugin`, `GutterFacet`, `PanelFacet`, `TooltipFacet`, `KeymapFacet`, `ClickAddsSelectionFacet`, IME |
-| [`crates/damirror`](crates/damirror) | Facade crate re-exporting core + feature-gated official plugins (`commands`, `autocomplete`, `search` on by default) + `basic_setup()` |
-
-### Official Plugins (`plugins/`)
-| Plugin Crate | Purpose |
-| :--- | :--- |
-| [`plugins/damirror-commands`](plugins/damirror-commands) | Standard editing & navigation commands, `default_keymap()`, and coalescing `history()` Undo/Redo (built strictly on public APIs) |
-| [`plugins/damirror-autocomplete`](plugins/damirror-autocomplete) | Pluggable completion & slash-command engine (`CompletionSourceFacet`, `CompletionField`, floating `TooltipFacet` menu, `Up`/`Down`/`Enter`/`Tab`/`Esc`) |
-| [`plugins/damirror-search`](plugins/damirror-search) | Find & Replace bar (dogfooding single-line `EditorView`s), match highlights, `Replace All`, and multi-cursor `Mod+D` Select Next Occurrence |
+A live WebAssembly build of the editor is available on the [documentation site](https://sofietorch.github.io/damirror/).
 
 ---
 
-## Prerequisites
+## Getting Started
 
-- **Rust:** Stable toolchain (`1.100+`, Rust edition `2024`).
-- **macOS (`gpui 0.3.0`):** Xcode Metal Toolchain installed for compiling GPUI's Metal shaders:
-  ```sh
-  xcodebuild -downloadComponent MetalToolchain
-  ```
+Add `damirror` and `gpui` to `Cargo.toml`:
+
+```toml
+[dependencies]
+damirror = "0.1.0-alpha.1"
+gpui = "0.3.0"
+```
+
+Create an `EditorState` with the extensions you want, hold an `Entity<EditorView>` in your GPUI view, and render it with `Editor::new`:
+
+```rust
+use damirror::{
+    Editor, EditorState, EditorTheme, EditorView,
+    auto_indent, basic_setup, bracket_matching, close_brackets,
+    code_folding, lint_ext, rust_language, search_ext, theme,
+};
+use gpui::{Context, Entity, IntoElement, Render, Styled, Window};
+
+struct CodePane {
+    editor: Entity<EditorView>,
+}
+
+impl CodePane {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = EditorState::create(
+            "fn main() {\n    println!(\"hello damirror\");\n}\n",
+            (
+                basic_setup(),      // editing, navigation, undo/redo, line numbers, multi-cursor
+                rust_language(),    // Rust highlighting & syntax tree
+                bracket_matching(), // matching delimiter highlights
+                close_brackets(),   // auto-closing pairs
+                auto_indent(),      // indentation on Enter & closing braces
+                code_folding(),     // foldable blocks & gutter arrows
+                lint_ext(),         // underlines, hover quick fixes & diagnostics panel
+                search_ext(),       // Find & Replace, Select Next Occurrence
+                theme(EditorTheme::dark()),
+            ),
+        );
+
+        let editor = cx.new(|cx| EditorView::new(state, window, cx));
+        Self { editor }
+    }
+}
+
+impl Render for CodePane {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Editor::new(&self.editor).size_full()
+    }
+}
+```
+
+For a minimal single-line input, omit the code plugins and add `placeholder("Find…")` — the same `EditorView` works for both.
 
 ---
 
-## Key Commands
+## Examples
 
-### Run Examples
+Clone the repository and run the desktop examples locally:
+
 ```sh
-# Obsidian-like Typst live preview, mixed font sizes, checkboxes, flashcards, panel & `/` slash menu
+# Code IDE: Rust & Typst syntax highlighting, folding, diagnostics with quick fixes,
+# autocomplete, and Find & Replace
+cargo run -p damirror --example code_ide
+
+# Typst Studio: live preview, mixed inline font sizes, clickable checkboxes,
+# flippable flashcard widgets, and `/` slash commands
 cargo run -p damirror --example typst_studio
 
-# Minimal Phase 3 plugin demo (compartments for gutter, fonts, dark/light, Undo/Redo, Mod+B bold)
+# Minimal example showing live theme, font, gutter, and keybinding changes
 cargo run -p damirror --example basic
 ```
 
-### Run Tests
+On macOS, `gpui 0.3` requires Apple's Metal Toolchain to compile shaders:
+
 ```sh
-# Run the full workspace test suite (unit, property stress, CoreText & headless GPUI app tests)
-cargo test
-
-# Fast pure-Rust & view unit/property tests only (no GPU window needed)
-cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search
-
-# Multi-font CoreText cursor/wrap/Rich-layout stress tests (headless GPUI)
-cargo test -p damirror --test cursor_navigation
-
-# End-to-end headless GPUI boot & interaction tests for both examples
-cargo test -p damirror --test examples_smoke
-
-# Named regression suite locking down every historical bug
-cargo test -p damirror --test regressions
+xcodebuild -downloadComponent MetalToolchain
 ```
 
-### Build, Lint & Docs Checks
-```sh
-# Format & Clippy (matches CI)
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+---
 
-# Compile-check all crates and examples
-cargo check --workspace --examples
+## Design Overview
 
-# Verify the bare facade builds without default features
-cargo check -p damirror --no-default-features --lib
+`damirror` splits state, rendering, and features into separate layers (an architecture inspired by CodeMirror 6, written from scratch in Rust):
 
-# Generate and open local Rust API documentation
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --open
-```
+- **Headless state.** Document text (backed by `ropey`), selections, transactions, undo history, and custom plugin state live in `damirror-state` with zero GPUI dependencies, so state logic can be unit-tested without a window.
+- **Public plugin boundary.** Default keybindings, undo/redo, search, autocomplete, language support, and linting all live in separate crates that depend only on public APIs. Third-party plugins have the same access as the official ones.
+- **Live reconfiguration.** Any extension wrapped in a `Compartment` can be swapped at runtime (switching themes, toggling read-only mode, changing languages) while keeping cursor position, scroll offset, and undo history intact.
+- **Mixed plain text and GPUI widgets.** Plugins can style ranges, hide markup when unfocused, embed interactive GPUI elements inline or as full-width blocks, render text or widgets in gutter columns, dock panels above or below the editor, and anchor floating tooltips.
+- **Desktop and WebAssembly.** Published crates have no web or JavaScript dependencies and compile to `wasm32-unknown-unknown`.
 
-### Publishing (`crates.io` — `0.1.0-alpha.1`)
-```sh
-# Dry-run workspace packaging
-cargo publish --workspace --dry-run
+---
 
-# Authenticate once, then publish all 6 crates in dependency order
-cargo login
-cargo publish --workspace
+## Crates
 
-# Or trigger automated GitHub Actions release (requires CARGO_REGISTRY_TOKEN secret):
-git tag v0.1.0-alpha.1 && git push --tags
-```
+Most applications only need the top-level `damirror` crate, which enables the official plugins via default Cargo features. Individual crates are also published separately:
 
-### Docs Website (Astro + Starlight)
-```sh
-# Install web dependencies (once)
-npm --prefix website install
+### Core
+| Crate | Description |
+| :--- | :--- |
+| [`damirror`](crates/damirror) | Facade crate re-exporting core APIs, `basic_setup()`, and feature-gated plugins. |
+| [`damirror-state`](crates/damirror-state) | Headless document, atomic change sets, multi-cursor selections, typed plugin state, and composable configuration. |
+| [`damirror-view`](crates/damirror-view) | GPUI editor element, virtualized line layout, soft-wrap cursor navigation, mixed inline font sizes, widgets, gutters, keymaps, pointer hooks, and IME. |
 
-# Start live local docs server
-npm --prefix website run dev
-
-# Build static docs site into website/dist/
-npm --prefix website run build
-```
+### Official Plugins
+| Crate | Description |
+| :--- | :--- |
+| [`damirror-commands`](plugins/damirror-commands) | Default editing and navigation shortcuts, line moving and commenting, and coalescing undo/redo history. |
+| [`damirror-language`](plugins/damirror-language) | Parser-agnostic syntax highlighting and syntax trees, built-in Rust & Typst support, bracket matching, auto-closing, pluggable indentation, and code folding. |
+| [`damirror-lint`](plugins/damirror-lint) | Synchronous and async/LSP diagnostics, wavy underlines, hover quick fixes, severity gutter, and docked problems panel. |
+| [`damirror-autocomplete`](plugins/damirror-autocomplete) | Pluggable completion and slash-command popup with keyboard navigation. |
+| [`damirror-search`](plugins/damirror-search) | Docked Find & Replace bar, match highlights, selection-match highlights, and multi-cursor Select Next Occurrence. |
 
 ---
 
 ## Documentation
 
-- [Architecture Overview](docs/ARCHITECTURE.md)
-- [Plugin System & Host API](docs/PLUGIN_SYSTEM.md)
-- [Rendering, Layout & Cursor Engine](docs/RENDERING_AND_CURSOR.md)
-- [Implementation Roadmap](docs/ROADMAP.md)
+- [Guides & Tutorials](https://sofietorch.github.io/damirror/)
+- [API Reference (docs.rs)](https://docs.rs/damirror/latest)
+- [Roadmap](docs/ROADMAP.md)
+
+---
+
+## Development
+
+Requires **Rust 1.100+** (edition 2024).
+
+```sh
+# Full test suite (unit, property, and headless GPUI tests)
+cargo test
+
+# Headless crate tests only (no GPU window)
+cargo test -p damirror-state -p damirror-view -p damirror-commands \
+  -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+
+# Checks matching CI
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo check --target wasm32-unknown-unknown --workspace --lib
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+# Local documentation site
+npm --prefix website install
+npm --prefix website run dev
+```
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.

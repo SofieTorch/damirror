@@ -37,23 +37,13 @@ impl Facet for ReadOnly {
     }
 }
 
-/// Extension configuring [`ReadOnly`] and installing the guard filter that rejects
-/// document-modifying transactions whenever `ReadOnly` evaluates to `true`.
+/// Extension configuring [`ReadOnly`]. When `ReadOnly` evaluates to `true`,
+/// [`EditorState::update`](crate::state::EditorState::update) rejects any filtered
+/// document-modifying transaction (even after `TransactionFilter::Replace` or
+/// `TransactionExtender`s). Programmatic updates can still opt out via
+/// `TransactionSpec::filter(false)`.
 pub fn read_only(enabled: bool) -> Extension {
-    let flag = facet_of::<ReadOnly>(enabled);
-    if !enabled {
-        return flag;
-    }
-    Extension::group([
-        flag,
-        transaction_filter(|tr| {
-            if tr.doc_changed() && *tr.start_state().facet::<ReadOnly>() {
-                FilterResult::Reject
-            } else {
-                FilterResult::Allow
-            }
-        }),
-    ])
+    facet_of::<ReadOnly>(enabled)
 }
 
 /// Ranges that cursor movement should skip atomically (e.g., hidden Markdown/Typst
@@ -76,7 +66,10 @@ pub enum FilterResult {
     Allow,
     /// Cancel the transaction (produces a no-op transaction preserving `start_state`).
     Reject,
-    /// Replace the transaction with an alternate [`TransactionSpec`] (run with `filter = false`).
+    /// Replace the transaction with an alternate [`TransactionSpec`]. Remaining
+    /// filters continue running against the replacement unless the replacement
+    /// sets `.filter(false)` (and [`ReadOnly`] is still enforced for filtered
+    /// transactions).
     Replace(TransactionSpec),
 }
 

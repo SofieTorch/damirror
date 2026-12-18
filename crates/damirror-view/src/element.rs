@@ -18,14 +18,14 @@ use gpui::{
 };
 
 use crate::display_map::{BlockPlan, LineProjection, collect_inline_decorations};
-use crate::gutter::GutterFacet;
+use crate::gutter::{Gutter, GutterFacet, GutterMarker};
 use crate::layout::{
-    InteractiveRegion, LaidOutLine, LayoutSnapshot, RichSegment, VisibleLine,
+    GutterHit, InteractiveRegion, LaidOutLine, LayoutSnapshot, RichSegment, VisibleLine,
     collect_line_decorations, shape_line_auto,
 };
-use crate::overlay::TooltipFacet;
+use crate::overlay::{HoverTooltipFacet, TooltipFacet, TooltipSpec};
 use crate::plugin::Viewport;
-use crate::theme::{LineWrapping, ThemeFacet};
+use crate::theme::{LineWrapping, PlaceholderFacet, ScrollPastEndFacet, ThemeFacet};
 use crate::view::EditorView;
 
 /// Low-level GPUI element rendered inside [`EditorView`].
@@ -54,9 +54,72 @@ pub struct EditorPrepaintState {
     total_content_height: Pixels,
     gutter_total_width: Pixels,
     gutter_cells: Vec<PreparedGutterCell>,
+    gutter_widgets: Vec<AnyElement>,
+    placeholder_line: Option<(gpui::Point<Pixels>, Pixels, ShapedLine)>,
     inline_widgets: Vec<AnyElement>,
     block_widgets: Vec<AnyElement>,
     tooltips: Vec<AnyElement>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_gutter_marker(
+    marker: GutterMarker,
+    gutter: &dyn Gutter,
+    col_x: Pixels,
+    y_top: Pixels,
+    col_w: Pixels,
+    cell_h: Pixels,
+    state: &EditorState,
+    view: &Entity<EditorView>,
+    theme: &crate::theme::EditorTheme,
+    gutter_cells: &mut Vec<PreparedGutterCell>,
+    gutter_widgets: &mut Vec<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(widget) = marker.widget {
+        let mut elem = widget.to_element(state, view, window, cx);
+        let _measured = elem.layout_as_root(
+            size(
+                AvailableSpace::Definite(col_w),
+                AvailableSpace::Definite(cell_h),
+            ),
+            window,
+            cx,
+        );
+        elem.prepaint_at(point(col_x, y_top), window, cx);
+        gutter_widgets.push(elem);
+    } else if !marker.text.is_empty() {
+        let font_size = theme.font_size * 0.88;
+        let run = TextRun {
+            len: marker.text.len(),
+            font: Font {
+                family: theme.font_family.clone(),
+                features: FontFeatures::default(),
+                fallbacks: None,
+                weight: marker.font_weight.unwrap_or(FontWeight::NORMAL),
+                style: FontStyle::Normal,
+            },
+            color: marker.color.unwrap_or(theme.gutter_foreground),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window
+            .text_system()
+            .shape_line(marker.text, font_size, &[run], None);
+        let x_origin = if gutter.align_right() {
+            col_x + (col_w - shaped.width - px(8.0)).max(px(4.0))
+        } else {
+            col_x + px(6.0)
+        };
+        gutter_cells.push(PreparedGutterCell {
+            x_origin,
+            y_top,
+            line_height: cell_h,
+            shaped,
+        });
+    }
 }
 
 impl Element for EditorElement {
@@ -105,6 +168,7 @@ impl Element for EditorElement {
             marked_range,
             mut scroll_y,
             was_scrolling_into_view,
+            hover_pos,
         ) = self.view.update(cx, |view, _cx| {
             let theme = view.state.facet::<ThemeFacet>();
             if view.height_map.len() != view.state.doc().len_lines().max(1) {
@@ -124,6 +188,7 @@ impl Element for EditorElement {
                 view.marked_range.clone(),
                 view.scroll_y,
                 was_pending,
+                view.hover_pos,
             )
         });
 
@@ -163,8 +228,14 @@ impl Element for EditorElement {
         let wrap_width = if wrapping { Some(content_width) } else { None };
 
         // Clamp scroll_y if viewport resized taller.
+        let extra_scroll = if *state.facet::<ScrollPastEndFacet>() {
+            (bounds.size.height - theme.line_height - theme.padding_y * 2.0).max(px(0.0))
+        } else {
+            px(0.0)
+        };
         let total_before = self.view.read(cx).height_map.total_height();
-        let max_scroll = (total_before + theme.padding_y * 2.0 - bounds.size.height).max(px(0.0));
+        let max_scroll =
+            (total_before + theme.padding_y * 2.0 + extra_scroll - bounds.size.height).max(px(0.0));
         if scroll_y > max_scroll {
             scroll_y = max_scroll;
             self.view.update(cx, |view, _| view.scroll_y = scroll_y);
@@ -185,9 +256,11 @@ impl Element for EditorElement {
         let mut visible_lines = Vec::new();
         let mut measured_heights = Vec::new();
         let mut gutter_cells = Vec::new();
+        let mut gutter_widgets: Vec<AnyElement> = Vec::new();
         let mut inline_widgets: Vec<AnyElement> = Vec::new();
         let mut block_widgets: Vec<AnyElement> = Vec::new();
         let mut interactive_regions: Vec<InteractiveRegion> = Vec::new();
+        let mut gutter_hits: Vec<GutterHit> = Vec::new();
 
         let active_line_idx = if is_focused {
             Some(doc.line_of_byte(state.selection().main().head))
@@ -218,6 +291,42 @@ impl Element for EditorElement {
                     });
                     block_widgets.push(elem);
                     rep_height = measured.height;
+                }
+
+                // Prepare gutter markers + hit targets for `rep.start_line` (e.g., fold `▸` chevron + line number).
+                if !gutters.is_empty() && rep_height > px(0.0) {
+                    let start_info = doc.line_info(rep.start_line);
+                    let is_active = active_line_idx == Some(rep.start_line);
+                    let y_top = content_origin.y + cur_y - scroll_y;
+                    let marker_h = rep_height.min(theme.line_height);
+                    let mut col_x = bounds.origin.x;
+                    for (g_idx, (g, &col_w)) in
+                        gutters.iter().zip(gutter_col_widths.iter()).enumerate()
+                    {
+                        gutter_hits.push(GutterHit {
+                            gutter_index: g_idx,
+                            line_info: start_info,
+                            bounds: Bounds::new(point(col_x, y_top), size(col_w, rep_height)),
+                        });
+                        if let Some(marker) = g.marker(&state, start_info, is_active, &theme) {
+                            prepare_gutter_marker(
+                                marker,
+                                g.as_ref(),
+                                col_x,
+                                y_top,
+                                col_w,
+                                marker_h,
+                                &state,
+                                &self.view,
+                                &theme,
+                                &mut gutter_cells,
+                                &mut gutter_widgets,
+                                window,
+                                cx,
+                            );
+                        }
+                        col_x += col_w;
+                    }
                 }
 
                 measured_heights.push((rep.start_line, rep_height));
@@ -305,40 +414,32 @@ impl Element for EditorElement {
                 let is_active = active_line_idx == Some(line_idx);
                 let row0 = &laid_out.rows()[0];
                 let mut col_x = bounds.origin.x;
-                for (g, &col_w) in gutters.iter().zip(gutter_col_widths.iter()) {
-                    if let Some(marker) = g.marker(&state, line_info, is_active, &theme)
-                        && !marker.text.is_empty()
-                    {
-                        let font_size = theme.font_size * 0.88;
-                        let run = TextRun {
-                            len: marker.text.len(),
-                            font: Font {
-                                family: gpui::SharedString::from("Menlo"),
-                                features: FontFeatures::default(),
-                                fallbacks: None,
-                                weight: marker.font_weight.unwrap_or(FontWeight::NORMAL),
-                                style: FontStyle::Normal,
-                            },
-                            color: marker.color.unwrap_or(theme.gutter_foreground),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let shaped =
-                            window
-                                .text_system()
-                                .shape_line(marker.text, font_size, &[run], None);
-                        let x_origin = if g.align_right() {
-                            col_x + (col_w - shaped.width - px(8.0)).max(px(4.0))
-                        } else {
-                            col_x + px(6.0)
-                        };
-                        gutter_cells.push(PreparedGutterCell {
-                            x_origin,
-                            y_top: origin.y + row0.y_local_top,
-                            line_height: row0.height,
-                            shaped,
-                        });
+                for (g_idx, (g, &col_w)) in gutters.iter().zip(gutter_col_widths.iter()).enumerate()
+                {
+                    gutter_hits.push(GutterHit {
+                        gutter_index: g_idx,
+                        line_info,
+                        bounds: Bounds::new(
+                            point(col_x, origin.y + row0.y_local_top),
+                            size(col_w, row0.height),
+                        ),
+                    });
+                    if let Some(marker) = g.marker(&state, line_info, is_active, &theme) {
+                        prepare_gutter_marker(
+                            marker,
+                            g.as_ref(),
+                            col_x,
+                            origin.y + row0.y_local_top,
+                            col_w,
+                            row0.height,
+                            &state,
+                            &self.view,
+                            &theme,
+                            &mut gutter_cells,
+                            &mut gutter_widgets,
+                            window,
+                            cx,
+                        );
                     }
                     col_x += col_w;
                 }
@@ -403,10 +504,19 @@ impl Element for EditorElement {
             visible_lines,
         );
 
-        // Prepare floating tooltips anchored to document byte offsets (`TooltipFacet`).
+        // Prepare floating tooltips anchored to document byte offsets (`TooltipFacet` + `HoverTooltipFacet`).
         let mut tooltips: Vec<AnyElement> = Vec::new();
         let tooltip_specs = state.facet::<TooltipFacet>();
-        for tip in tooltip_specs.iter() {
+        let mut all_tooltips: Vec<TooltipSpec> = tooltip_specs.iter().cloned().collect();
+        if let Some(hpos) = hover_pos {
+            let hover_sources = state.facet::<HoverTooltipFacet>();
+            for src in hover_sources.iter() {
+                if let Some(spec) = src(&state, hpos) {
+                    all_tooltips.push(spec);
+                }
+            }
+        }
+        for tip in &all_tooltips {
             if let Some(anchor) =
                 snapshot.caret_bounds_for_offset(tip.pos, Affinity::Downstream, doc, px(2.0))
             {
@@ -438,6 +548,35 @@ impl Element for EditorElement {
             }
         }
         snapshot.interactive_regions = interactive_regions;
+        snapshot.gutter_hits = gutter_hits;
+
+        let placeholder_line = if doc.is_empty()
+            && marked_range.is_none()
+            && let Some(hint) = state.facet::<PlaceholderFacet>().as_ref()
+            && !hint.is_empty()
+        {
+            let run = TextRun {
+                len: hint.len(),
+                font: Font {
+                    family: theme.font_family.clone(),
+                    features: FontFeatures::default(),
+                    fallbacks: None,
+                    weight: FontWeight::NORMAL,
+                    style: FontStyle::Normal,
+                },
+                color: theme.gutter_foreground,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(hint.clone(), theme.font_size, &[run], None);
+            Some((content_origin, theme.line_height, shaped))
+        } else {
+            None
+        };
 
         let total_content_height = self.view.update(cx, |view, cx| {
             let mut any_height_changed = false;
@@ -454,7 +593,7 @@ impl Element for EditorElement {
                     cx.notify();
                 }
             }
-            view.height_map.total_height() + theme.padding_y * 2.0
+            view.height_map.total_height() + theme.padding_y * 2.0 + extra_scroll
         });
 
         EditorPrepaintState {
@@ -465,6 +604,8 @@ impl Element for EditorElement {
             total_content_height,
             gutter_total_width,
             gutter_cells,
+            gutter_widgets,
+            placeholder_line,
             inline_widgets,
             block_widgets,
             tooltips,
@@ -517,6 +658,9 @@ impl Element for EditorElement {
                         window,
                         cx,
                     );
+                }
+                for elem in &mut prepaint.gutter_widgets {
+                    elem.paint(window, cx);
                 }
             }
 
@@ -644,6 +788,11 @@ impl Element for EditorElement {
             // 5. Block GPUI widgets (attached & replacements)
             for elem in &mut prepaint.block_widgets {
                 elem.paint(window, cx);
+            }
+
+            // 5b. Empty-document placeholder hint (`PlaceholderFacet`)
+            if let Some((origin, lh, shaped)) = &prepaint.placeholder_line {
+                let _ = shaped.paint(*origin, *lh, TextAlign::Left, None, window, cx);
             }
 
             // 6. Caret(s)

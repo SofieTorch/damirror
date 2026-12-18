@@ -1,16 +1,16 @@
 ---
 title: "2. Live Preview & Mixed Font Sizes"
-description: Write a ViewPlugin that hides syntax markers when unfocused and renders mixed inline font sizes on stock GPUI.
+description: Hide raw markup when unfocused and mix inline font sizes cleanly on a shared baseline while keeping files plain UTF-8 text.
 ---
 
-In Obsidian-style live preview, plain-text syntax (like `= Heading`, `*bold*`, or `++large++`) hides itself when your cursor is outside the span and immediately reveals the raw source when your cursor enters — while the underlying document stays 100% lossless plain text.
+In an Obsidian-style live-preview editor, raw markup like `= Heading` or `++large++` disappears into clean typography the moment your cursor moves away — and pops right back into plain source the moment your cursor enters it. On disk, nothing changes: the document is still ordinary UTF-8 text.
 
-## Writing a Live-Preview `ViewPlugin`
+## Building a Live-Preview Plugin
 
-A `ViewPlugin` can emit view-scoped `Decoration`s during `EditorElement::prepaint`:
-- `Decoration::Line(LineStyle { ... })` styles an entire logical line (e.g., 28px H1 heading).
-- `Decoration::replace(None)` hides syntax characters (`LineProjection` maps offsets bidirectionally while keeping uniform lines on the fast `WrappedLine` path).
-- `Decoration::Mark(MarkStyle::default().with_font_size(px(24.0)))` automatically triggers `LaidOutLine::Rich`, aligning mixed inline font sizes on a shared typographic baseline!
+A `ViewPlugin` inspects the visible lines on each render and returns decorations for them:
+- **`Decoration::Line`** styles an entire line (like turning `= Title` into a 28px bold heading).
+- **`Decoration::replace(None)`** hides markup characters when the cursor isn't touching them.
+- **`Decoration::Mark`** with `.with_font_size(...)` mixes inline font sizes inside a single sentence — `damirror-view` automatically aligns every run along a shared typographic baseline.
 
 ```rust
 use damirror::{
@@ -33,7 +33,7 @@ impl ViewPlugin for MiniLivePreview {
         let cursor_line = doc.line_of_byte(cursor.head);
         let mut entries = Vec::new();
 
-        // Only inspect visible lines (falls back to all lines on initial frame)
+        // Only scan the lines currently in view
         let first = viewport.first_line;
         let last = if viewport.last_line_excl > first {
             viewport.last_line_excl.min(doc.len_lines())
@@ -46,7 +46,7 @@ impl ViewPlugin for MiniLivePreview {
             let text = doc.line_text(line_idx);
             let on_line = cursor_line == line_idx;
 
-            // Hide `= ` heading prefix unless cursor is on this line
+            // Style `= ` headings and hide the `= ` prefix while the cursor is elsewhere
             if text.starts_with("= ") {
                 entries.push(RangeEntry::point(
                     info.from,
@@ -70,7 +70,7 @@ impl ViewPlugin for MiniLivePreview {
                 }
             }
 
-            // Mixed inline font size: `++big++` renders at 24px inline!
+            // Render `++big++` at 24px right inside normal prose
             let mut i = 0;
             while i < text.len() {
                 if text[i..].starts_with("++")
@@ -99,7 +99,7 @@ impl ViewPlugin for MiniLivePreview {
                     i += 2 + rel_end + 2;
                     continue;
                 }
-                // Always advance by UTF-8 char length so slicing stays char-boundary-safe!
+                // Step by UTF-8 character width so slicing stays boundary-safe
                 i += text[i..].chars().next().map_or(1, char::len_utf8);
             }
         }
@@ -113,6 +113,6 @@ pub fn mini_live_preview() -> Extension {
 }
 ```
 
-:::tip[Wrap in a Compartment for Live Toggle!]
-Wrap `mini_live_preview()` inside `preview_slot.of(mini_live_preview())` so users can switch between **Live Preview** and **Raw Source** instantly via `preview_slot.reconfigure(Extension::empty())` without losing cursor position or undo history.
+:::tip[Toggle Live Preview vs. Raw Source Anytime]
+Wrap `mini_live_preview()` inside a `Compartment` (`preview_slot.of(mini_live_preview())`). Swapping it to `Extension::empty()` switches immediately to raw source without moving the cursor or clearing undo history.
 :::
