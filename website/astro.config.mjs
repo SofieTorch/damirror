@@ -1,0 +1,52 @@
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+
+export default defineConfig({
+  integrations: [
+    starlight({
+      title: 'damirror',
+      description:
+        'An extensible, CodeMirror 6-inspired text and rich-document editor component in Rust for stock GPUI.',
+      customCss: ['./src/styles/custom.css'],
+      social: [
+        {
+          icon: 'document',
+          label: 'Rust API Docs',
+          href: '/api/damirror/index.html',
+        },
+      ],
+      sidebar: [
+        {
+          label: 'Getting Started',
+          items: [
+            { label: 'Installation', slug: 'getting-started/installation' },
+            { label: 'Quick Start', slug: 'getting-started/quick-start' },
+          ],
+        },
+        {
+          label: 'Core Concepts',
+          items: [
+            { label: 'Architecture & Rendering', slug: 'concepts/architecture' },
+            { label: 'State, Facets & Compartments', slug: 'concepts/state-and-extensions' },
+            { label: 'Decorations, Widgets & Overlays', slug: 'concepts/decorations-and-widgets' },
+          ],
+        },
+        {
+          label: 'Plugin Tutorials',
+          items: [
+            { label: '1. Custom Keybindings & Commands', slug: 'tutorials/custom-keybindings' },
+            { label: '2. Live Preview & Mixed Font Sizes', slug: 'tutorials/live-preview' },
+            { label: '3. Interactive GPUI Widgets', slug: 'tutorials/interactive-widgets' },
+            { label: '4. Autocomplete & Search', slug: 'tutorials/autocomplete-and-search' },
+          ],
+        },
+        {
+          label: 'Official Plugins',
+          items: [
+            { label: 'Plugin Crates Reference', slug: 'plugins/overview' },
+          ],
+        },
+      ],
+    }),
+  ],
+});

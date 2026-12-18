@@ -1,0 +1,13 @@
+/* Crisp Catppuccin-inspired lavender/blue accents matching damirror's default theme */
+:root {
+  --sl-color-accent-low: #1e2036;
+  --sl-color-accent: #89b4fa;
+  --sl-color-accent-high: #cdd6f4;
+  --sl-font-mono: 'Menlo', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #ddf4ff;
+  --sl-color-accent: #0969da;
+  --sl-color-accent-high: #0a3069;
+}

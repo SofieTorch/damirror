@@ -1,0 +1,82 @@
+//! `damirror` — an extensible, CodeMirror 6–inspired editor component for GPUI.
+//!
+//! This facade crate re-exports [`state`] (`damirror-state`), [`view`] (`damirror-view`),
+//! and feature-gated plugin crates such as [`commands`] (`damirror-commands`, enabled by
+//! default), plus [`basic_setup`] so downstream GPUI apps only need a single dependency.
+
+#[cfg(feature = "autocomplete")]
+pub use damirror_autocomplete as autocomplete;
+#[cfg(feature = "commands")]
+pub use damirror_commands as commands;
+#[cfg(feature = "search")]
+pub use damirror_search as search;
+pub use damirror_state as state;
+pub use damirror_view as view;
+
+pub use damirror_state::{
+    AddToHistory, Affinity, Annotation, Assoc, AtomicRanges, ChangeDesc, ChangeError, ChangeOp,
+    ChangeSet, ChangeSpec, Compartment, EditorSelection, EditorState, Extension, Facet,
+    FilterResult, IntoExtension, LineInfo, MapMode, Precedence, RangeEntry, RangeSet,
+    RangeSetBuilder, ReadOnly, ReconfigureAll, SelectionRange, StateEffect, StateField,
+    StateFieldExt, TabSize, Text, Transaction, TransactionExtender, TransactionFilter,
+    TransactionSpec, UserEvent, facet_from_field, facet_from_field_many, facet_of, read_only,
+    tab_size, transaction_extender, transaction_filter,
+};
+pub use damirror_view::{
+    AttachedBlockWidget, BlockPlan, BlockReplacement, ClickAddsSelectionFacet,
+    ClickAddsSelectionFn, CommandFn, Decoration, DecorationsFacet, Editor, EditorEvent,
+    EditorTheme, EditorView, Gutter, GutterFacet, GutterMarker, HitTestResult, InlineDeco,
+    InteractiveRegion, KeyBinding, KeyPattern, KeymapFacet, LaidOutLine, LinePiece, LineProjection,
+    LineStyle, LineVisualRow, LineWrapping, MarkStyle, Panel, PanelFacet, PanelPosition,
+    RichSegment, RichVisualRow, ThemeFacet, ThemeOverride, TooltipBuilder, TooltipFacet,
+    TooltipSpec, TripleClickBehavior, TripleClickBehaviorFacet, UpdateListenerFacet, ViewPlugin,
+    ViewUpdate, Viewport, VisualRow, Widget, click_adds_selection, click_adds_selection_when,
+    decorations, gutter, highlight_active_line, highlight_active_line_color, keymap, line_numbers,
+    line_wrapping, panel, skip_atomic_ranges, theme, theme_override, tooltip,
+    triple_click_behavior, update_listener, view_plugin,
+};
+
+#[cfg(feature = "commands")]
+pub use damirror_commands::{
+    HistoryConfig, HistoryField, HistoryState, default_keymap, delete_backward_spec,
+    delete_forward_spec, delete_line_backward_spec, delete_word_backward_spec, history,
+    history_keymap, history_with_config, insert_tab_spec, insert_text_spec,
+    move_doc_boundary_spec, move_horizontal_spec, move_line_boundary_spec, redo, redo_spec,
+    select_all_spec, selected_text, undo, undo_spec,
+};
+
+#[cfg(feature = "autocomplete")]
+pub use damirror_autocomplete::{
+    ActiveCompletion, CloseCompletion, CompletionContext, CompletionField, CompletionKind,
+    CompletionOption, CompletionResult, CompletionSource, CompletionSourceFacet, CompletionState,
+    MoveCompletionSelection, SetCompletionSelection, StartCompletion, accept_completion_spec,
+    autocomplete as autocomplete_ext, autocomplete_keymap, completion_source, completion_source_fn,
+};
+
+#[cfg(feature = "search")]
+pub use damirror_search::{
+    CloseSearch, OpenSearch, SearchField, SearchQuery, SearchState, SetSearchQuery,
+    ToggleCaseSensitive, ToggleWholeWord, find_all_matches, find_next_spec, find_previous_spec,
+    open_search_spec, replace_all_spec, replace_next_spec, search as search_ext, search_keymap,
+    select_next_occurrence_spec,
+};
+
+/// Batteries-included starter preset mirroring CodeMirror 6's `basicSetup`:
+/// - [`default_keymap`] (`damirror-commands`: standard navigation, editing, clipboard)
+/// - [`history()`] (`damirror-commands`: coalescing Undo/Redo + `Mod-z` / `Mod-Shift-z`)
+/// - [`click_adds_selection()`] (`damirror-view`: `Alt+Click` multi-cursor)
+/// - [`line_numbers`] (`damirror-view`: auto-sized gutter column)
+/// - [`highlight_active_line`] (`damirror-view`: active-line background `ViewPlugin`)
+/// - [`line_wrapping`]`(true)` (`damirror-view`)
+#[cfg(feature = "commands")]
+pub fn basic_setup() -> Extension {
+    (
+        default_keymap(),
+        history(),
+        line_numbers(),
+        highlight_active_line(),
+        click_adds_selection(),
+        line_wrapping(true),
+    )
+        .into_extension()
+}

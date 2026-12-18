@@ -1,0 +1,18 @@
+//! Standard editing commands, default keymaps, and coalescing Undo/Redo history
+//! for `damirror` — mirroring `@codemirror/commands` and built strictly on top of
+//! public `damirror-state` and `damirror-view` APIs.
+
+pub mod editing;
+pub mod history;
+pub mod keymap;
+
+pub use editing::{
+    delete_backward_spec, delete_forward_spec, delete_line_backward_spec,
+    delete_word_backward_spec, insert_tab_spec, insert_text_spec, move_doc_boundary_spec,
+    move_horizontal_spec, move_line_boundary_spec, select_all_spec, selected_text,
+};
+pub use history::{
+    HistoryConfig, HistoryField, HistoryState, history, history_keymap, history_with_config, redo,
+    redo_spec, undo, undo_spec,
+};
+pub use keymap::default_keymap;

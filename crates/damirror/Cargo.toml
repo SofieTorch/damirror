@@ -1,0 +1,31 @@
+[package]
+name = "damirror"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Extensible, CodeMirror-inspired editor component for GPUI"
+
+[features]
+default = ["commands", "autocomplete", "search"]
+commands = ["dep:damirror-commands"]
+autocomplete = ["dep:damirror-autocomplete"]
+search = ["commands", "dep:damirror-search"]
+
+[dependencies]
+damirror-state.workspace = true
+damirror-view.workspace = true
+damirror-commands = { workspace = true, optional = true }
+damirror-autocomplete = { workspace = true, optional = true }
+damirror-search = { workspace = true, optional = true }
+gpui.workspace = true
+
+[dev-dependencies]
+gpui_platform.workspace = true
+
+[[test]]
+name = "cursor_navigation"
+harness = false
+
+[[test]]
+name = "examples_smoke"
+harness = false

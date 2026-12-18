@@ -1,0 +1,10 @@
+[package]
+name = "damirror-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GPUI view, layout, decorations, and input handling for damirror"
+
+[dependencies]
+damirror-state.workspace = true
+gpui.workspace = true

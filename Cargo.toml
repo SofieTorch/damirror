@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/damirror-state",
+    "crates/damirror-view",
+    "crates/damirror",
+    "plugins/damirror-commands",
+    "plugins/damirror-autocomplete",
+    "plugins/damirror-search",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+damirror-state = { path = "crates/damirror-state" }
+damirror-view = { path = "crates/damirror-view" }
+damirror-commands = { path = "plugins/damirror-commands" }
+damirror-autocomplete = { path = "plugins/damirror-autocomplete" }
+damirror-search = { path = "plugins/damirror-search" }
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+ropey = "1.6"
+smallvec = "1.16"
+unicode-segmentation = "1.14"

@@ -1,0 +1,46 @@
+---
+title: damirror
+description: An extensible, CodeMirror 6-inspired text and rich-document editor component in Rust for stock GPUI.
+template: splash
+hero:
+  tagline: A CodeMirror 6-inspired, infinitely extensible editor component in Rust for stock GPUI — from fast code editing to Obsidian-like live preview and interactive GPUI widgets.
+  actions:
+    - text: Quick Start
+      link: /getting-started/quick-start/
+      icon: right-arrow
+      variant: primary
+    - text: Plugin Tutorials
+      link: /tutorials/custom-keybindings/
+      icon: open-book
+      variant: secondary
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+## Why `damirror`?
+
+<CardGrid stagger>
+  <Card title="100% CodeMirror 6 Architecture" icon="puzzle">
+    Built around immutable `EditorState`, `ChangeSet`, `StateField`, `Facet` with `Precedence`, `StateEffect`, and live-reconfigurable `Compartment`s. Even keybindings, undo/redo, gutters, search, and autocomplete are external plugins.
+  </Card>
+  <Card title="Stock GPUI 0.3 — Zero Forks" icon="rocket">
+    No vendored or patched GPUI required. A dual-path `LaidOutLine` (`Uniform` via `WrappedLine` + `Rich` via `ShapedLine`) unlocks mixed inline font sizes, shared typographic baselines, and interactive inline GPUI `AnyElement` widgets on stock GPUI.
+  </Card>
+  <Card title="Lossless Plain Text + Rich Live Preview" icon="document">
+    Documents stay flat UTF-8 `ropey::Rope` plain text on disk while plugins layer hidden syntax markers (`LineProjection`), clickable checkboxes, and full-width interactive GPUI block cards (like flashcards or diagrams).
+  </Card>
+  <Card title="Precision VisualRow Cursor Engine" icon="magnifier">
+    Structural visual-row navigation (`goal_x`, soft-wrap `Affinity`, grapheme clusters, multi-cursor, native OS/CJK IME) verified across proportional serif/sans fonts and monospace via automated headless GPUI CoreText stress tests.
+  </Card>
+</CardGrid>
+
+## Run the Live Showcases
+
+```sh
+# Obsidian-like Typst Studio: live preview, mixed inline font sizes,
+# clickable checkboxes, flippable flashcards, `/` autocomplete & Mod+F search
+cargo run -p damirror --example typst_studio
+
+# Minimal plugin architecture demo (independent compartments + Mod+B bold)
+cargo run -p damirror --example basic
+```

@@ -1,0 +1,370 @@
+//! Immutable [`EditorState`] snapshot and transaction execution pipeline.
+
+use std::any::{Any, TypeId};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::builtin::{FilterResult, TransactionExtender, TransactionFilter};
+use crate::change::{ChangeError, ChangeSet};
+use crate::extension::{
+    Compartment, CompartmentReconfigure, Configuration, Extension, IntoExtension, ReconfigureAll,
+};
+use crate::facet::Facet;
+use crate::field::StateField;
+use crate::selection::EditorSelection;
+use crate::text::Text;
+use crate::transaction::{Annotation, StateEffect, Transaction, TransactionSpec};
+
+/// An immutable, cheaply cloneable snapshot of editor document, selection,
+/// plugin [`StateField`] values, and resolved [`Facet`] outputs.
+#[derive(Clone)]
+pub struct EditorState {
+    doc: Text,
+    selection: EditorSelection,
+    fields: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    facets: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    config: Arc<Configuration>,
+}
+
+impl EditorState {
+    /// Creates a new `EditorState` with cursor at byte offset `0`.
+    pub fn create(doc: impl Into<Text>, extensions: impl IntoExtension) -> Self {
+        Self::create_with_selection(doc, EditorSelection::cursor(0), extensions)
+    }
+
+    /// Creates a new `EditorState` with an explicit initial selection (clamped to `doc`).
+    pub fn create_with_selection(
+        doc: impl Into<Text>,
+        selection: EditorSelection,
+        extensions: impl IntoExtension,
+    ) -> Self {
+        let doc = doc.into();
+        let selection = selection.clamp(doc.len_bytes());
+        let config = Arc::new(Configuration::resolve(
+            extensions.into_extension(),
+            HashMap::new(),
+        ));
+
+        // 1. Evaluate static facets first so `StateField::create` can read static config.
+        let static_facets = Arc::new(config.evaluate_facets(&HashMap::new(), true));
+
+        // 2. Initialize StateFields in topological order.
+        let mut field_map: HashMap<TypeId, Arc<dyn Any + Send + Sync>> =
+            HashMap::with_capacity(config.fields.len());
+
+        for field_desc in &config.fields {
+            let partial_state = Self {
+                doc: doc.clone(),
+                selection: selection.clone(),
+                fields: Arc::new(field_map.clone()),
+                facets: Arc::clone(&static_facets),
+                config: Arc::clone(&config),
+            };
+            let value = (field_desc.create_fn)(&partial_state);
+            field_map.insert(field_desc.field_id, value);
+        }
+
+        // 3. Evaluate all facets (including dynamic StateField providers).
+        let final_facets = Arc::new(config.evaluate_facets(&field_map, false));
+
+        Self {
+            doc,
+            selection,
+            fields: Arc::new(field_map),
+            facets: final_facets,
+            config,
+        }
+    }
+
+    /// Returns the immutable document [`Text`].
+    #[inline]
+    pub fn doc(&self) -> &Text {
+        &self.doc
+    }
+
+    /// Returns the current [`EditorSelection`].
+    #[inline]
+    pub fn selection(&self) -> &EditorSelection {
+        &self.selection
+    }
+
+    /// Returns a reference to the value of registered [`StateField`] `F`.
+    ///
+    /// Panics if `F` is not present in this state's extensions. Use [`Self::try_field`]
+    /// if the field is optional.
+    pub fn field<F: StateField>(&self) -> &F::Value {
+        self.try_field::<F>().unwrap_or_else(|| {
+            panic!(
+                "StateField `{}` is not registered in this EditorState",
+                std::any::type_name::<F>()
+            )
+        })
+    }
+
+    /// Returns the value of [`StateField`] `F`, or `None` if not registered.
+    pub fn try_field<F: StateField>(&self) -> Option<&F::Value> {
+        self.fields
+            .get(&TypeId::of::<F>())
+            .and_then(|v| v.downcast_ref::<F::Value>())
+    }
+
+    /// Returns the combined output of [`Facet`] `F`.
+    ///
+    /// If no active extension contributed to `F`, returns `Arc::new(F::combine(&[]))`.
+    pub fn facet<F: Facet>(&self) -> Arc<F::Output> {
+        if let Some(raw) = self.facets.get(&TypeId::of::<F>()) {
+            // Re-wrap by cloning the `Arc` after downcasting via `Arc::downcast`.
+            let cloned: Arc<dyn Any + Send + Sync> = Arc::clone(raw);
+            cloned
+                .downcast::<F::Output>()
+                .expect("facet output TypeId mismatch")
+        } else {
+            Arc::new(F::combine(&[]))
+        }
+    }
+
+    /// Returns a borrowed reference to a cached [`Facet`] output if at least one
+    /// extension contributed to `F`.
+    pub fn try_facet<F: Facet>(&self) -> Option<&F::Output> {
+        self.facets
+            .get(&TypeId::of::<F>())
+            .and_then(|v| v.downcast_ref::<F::Output>())
+    }
+
+    /// Returns the currently active extension inside `compartment`, if present in this state.
+    pub fn compartment_extension(&self, compartment: Compartment) -> Option<&Extension> {
+        self.config.compartments.get(&compartment.id())
+    }
+
+    /// Iterates over opaque view extension payloads of type `T` in precedence order.
+    ///
+    /// Used by `damirror-view` to extract `ViewPlugin` factories and GPUI-specific extensions.
+    pub fn view_data<T: 'static>(&self) -> impl Iterator<Item = &T> {
+        self.config
+            .view_data
+            .iter()
+            .filter_map(|any| any.downcast_ref::<T>())
+    }
+
+    /// Evaluates a [`TransactionSpec`] against this state, returning the resulting
+    /// [`Transaction`] (which contains the new [`EditorState`]).
+    pub fn update(&self, spec: TransactionSpec) -> Result<Transaction, ChangeError> {
+        self.apply_spec(spec, true)
+    }
+
+    fn apply_spec(
+        &self,
+        spec: TransactionSpec,
+        allow_filters: bool,
+    ) -> Result<Transaction, ChangeError> {
+        let mut tr = self.build_draft(spec.clone())?;
+
+        // 1. Run TransactionFilter facets.
+        if allow_filters && spec.filter {
+            let filters = self.facet::<TransactionFilter>();
+            for filter in filters.iter() {
+                match filter(&tr) {
+                    FilterResult::Allow => {}
+                    FilterResult::Reject => {
+                        return Ok(self.noop_transaction());
+                    }
+                    FilterResult::Replace(mut replacement) => {
+                        replacement.filter = false;
+                        return self.apply_spec(replacement, false);
+                    }
+                }
+            }
+        }
+
+        // 2. Run TransactionExtender facets.
+        let extenders = self.facet::<TransactionExtender>();
+        if !extenders.is_empty() {
+            let mut extra_specs = Vec::new();
+            for extender in extenders.iter() {
+                if let Some(extra) = extender(&tr) {
+                    extra_specs.push(extra);
+                }
+            }
+            for extra in extra_specs {
+                self.merge_extension_spec(&mut tr, extra)?;
+            }
+        }
+
+        // 3. Check for root or compartment reconfiguration effects.
+        let mut next_config = Arc::clone(&self.config);
+        let mut reconfigured = false;
+
+        let mut new_root = self.config.root.clone();
+        let mut new_overrides = self.config.compartments.clone();
+
+        for eff in tr.effects.iter() {
+            if let Some(reconf_all) = eff.downcast_ref::<ReconfigureAll>() {
+                new_root = reconf_all.extension.clone();
+                new_overrides.clear();
+                reconfigured = true;
+            } else if let Some(comp) = eff.downcast_ref::<CompartmentReconfigure>() {
+                new_overrides.insert(comp.id, comp.extension.clone());
+                reconfigured = true;
+            }
+        }
+
+        if reconfigured {
+            next_config = Arc::new(Configuration::resolve(new_root, new_overrides));
+            tr.reconfigured = true;
+        }
+
+        // 4. Update StateFields in topological order.
+        let static_facets_for_new_fields = if reconfigured {
+            Some(Arc::new(next_config.evaluate_facets(&HashMap::new(), true)))
+        } else {
+            None
+        };
+
+        for field_desc in &next_config.fields {
+            let next_val = if let Some(prev_val) = self.fields.get(&field_desc.field_id) {
+                (field_desc.update_fn)(prev_val.as_ref(), &tr)
+            } else {
+                // Brand-new field introduced by reconfiguration.
+                let bootstrap = Self {
+                    doc: tr.new_doc.clone(),
+                    selection: tr.new_selection.clone(),
+                    fields: Arc::new(tr.partial_fields.clone()),
+                    facets: static_facets_for_new_fields
+                        .clone()
+                        .unwrap_or_else(|| Arc::clone(&self.facets)),
+                    config: Arc::clone(&next_config),
+                };
+                (field_desc.create_fn)(&bootstrap)
+            };
+            tr.partial_fields.insert(field_desc.field_id, next_val);
+        }
+
+        // 5. Recompute facets & finalize resulting EditorState.
+        let next_facets = Arc::new(next_config.evaluate_facets(&tr.partial_fields, false));
+        let next_fields = Arc::new(tr.partial_fields.clone());
+
+        let new_state = Self {
+            doc: tr.new_doc.clone(),
+            selection: tr.new_selection.clone(),
+            fields: next_fields,
+            facets: next_facets,
+            config: next_config,
+        };
+
+        tr.new_state = Some(new_state);
+        Ok(tr)
+    }
+
+    fn build_draft(&self, spec: TransactionSpec) -> Result<Transaction, ChangeError> {
+        let changes = match (spec.change_set, spec.changes.is_empty()) {
+            (Some(cs), true) => {
+                if cs.len_before() != self.doc.len_bytes() {
+                    return Err(ChangeError::LengthMismatch {
+                        expected: self.doc.len_bytes(),
+                        actual: cs.len_before(),
+                    });
+                }
+                cs
+            }
+            (Some(cs), false) => {
+                let extra = ChangeSet::from_specs(cs.len_after(), spec.changes)?;
+                cs.compose(&extra)?
+            }
+            (None, true) => ChangeSet::empty(self.doc.len_bytes()),
+            (None, false) => ChangeSet::from_specs(self.doc.len_bytes(), spec.changes)?,
+        };
+
+        let new_doc = changes.apply(&self.doc)?;
+        let new_selection = match spec.selection {
+            Some(sel) => sel.clamp(new_doc.len_bytes()),
+            None => self.selection.map(&changes.desc()).clamp(new_doc.len_bytes()),
+        };
+
+        let annotations = build_annotation_map(spec.annotations);
+
+        Ok(Transaction {
+            start_state: self.clone(),
+            changes,
+            new_doc,
+            new_selection,
+            effects: spec.effects.into(),
+            annotations: Arc::new(annotations),
+            reconfigured: false,
+            scroll_into_view: spec.scroll_into_view,
+            partial_fields: HashMap::new(),
+            new_state: None,
+        })
+    }
+
+    fn merge_extension_spec(
+        &self,
+        tr: &mut Transaction,
+        extra: TransactionSpec,
+    ) -> Result<(), ChangeError> {
+        let extra_cs = match (extra.change_set, extra.changes.is_empty()) {
+            (Some(cs), true) => Some(cs),
+            (Some(cs), false) => {
+                let more = ChangeSet::from_specs(cs.len_after(), extra.changes)?;
+                Some(cs.compose(&more)?)
+            }
+            (None, true) => None,
+            (None, false) => Some(ChangeSet::from_specs(tr.new_doc.len_bytes(), extra.changes)?),
+        };
+
+        if let Some(ecs) = extra_cs {
+            if !ecs.is_empty() {
+                tr.new_doc = ecs.apply(&tr.new_doc)?;
+                let desc = ecs.desc();
+                tr.changes = tr.changes.compose(&ecs)?;
+                tr.new_selection = match extra.selection {
+                    Some(sel) => sel.clamp(tr.new_doc.len_bytes()),
+                    None => tr.new_selection.map(&desc).clamp(tr.new_doc.len_bytes()),
+                };
+            } else if let Some(sel) = extra.selection {
+                tr.new_selection = sel.clamp(tr.new_doc.len_bytes());
+            }
+        } else if let Some(sel) = extra.selection {
+            tr.new_selection = sel.clamp(tr.new_doc.len_bytes());
+        }
+
+        if !extra.effects.is_empty() {
+            let mut combined: Vec<StateEffect> = tr.effects.iter().cloned().collect();
+            combined.extend(extra.effects);
+            tr.effects = combined.into();
+        }
+
+        if !extra.annotations.is_empty() {
+            let mut combined = (*tr.annotations).clone();
+            for ann in extra.annotations {
+                combined.insert(ann.type_id, ann.value);
+            }
+            tr.annotations = Arc::new(combined);
+        }
+
+        tr.scroll_into_view |= extra.scroll_into_view;
+        Ok(())
+    }
+
+    fn noop_transaction(&self) -> Transaction {
+        Transaction {
+            start_state: self.clone(),
+            changes: ChangeSet::empty(self.doc.len_bytes()),
+            new_doc: self.doc.clone(),
+            new_selection: self.selection.clone(),
+            effects: Arc::from([]),
+            annotations: Arc::new(HashMap::new()),
+            reconfigured: false,
+            scroll_into_view: false,
+            partial_fields: HashMap::new(),
+            new_state: Some(self.clone()),
+        }
+    }
+}
+
+fn build_annotation_map(annotations: Vec<Annotation>) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
+    let mut map = HashMap::with_capacity(annotations.len());
+    for ann in annotations {
+        map.insert(ann.type_id, ann.value);
+    }
+    map
+}
