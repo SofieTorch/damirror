@@ -12,8 +12,8 @@ use damirror_state::{
 use gpui::{
     App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, RenderOnce, ScrollDelta, ScrollEvent,
-    StyleRefinement, Styled, Subscription, Window, div, px,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderOnce, ScrollDelta, ScrollEvent,
+    StyleRefinement, Styled, Subscription, Window, div, point, px,
 };
 
 use crate::cursor::{self, TripleClickBehavior, TripleClickBehaviorFacet};
@@ -24,7 +24,7 @@ use crate::keymap::KeymapFacet;
 use crate::layout::{HeightMap, LayoutSnapshot};
 use crate::overlay::{HoverTooltipFacet, Panel, PanelFacet, PanelPosition};
 use crate::plugin::{ViewPlugin, ViewPluginSpec, Viewport};
-use crate::theme::ThemeFacet;
+use crate::theme::{ScrollPastEndFacet, ThemeFacet};
 use damirror_state::RangeSet;
 
 // ---------------------------------------------------------------------------
@@ -102,6 +102,24 @@ pub fn click_adds_selection_when(
     facet_of::<ClickAddsSelectionFacet>(Arc::new(predicate))
 }
 
+/// Facet enabling `Alt+Drag` rectangular / column box multi-cursor selection
+/// (mirroring CodeMirror 6's `rectangularSelection`).
+pub struct RectangularSelectionFacet;
+
+impl Facet for RectangularSelectionFacet {
+    type Input = bool;
+    type Output = bool;
+
+    fn combine(inputs: &[&bool]) -> bool {
+        inputs.first().copied().copied().unwrap_or(false)
+    }
+}
+
+/// Opt-in extension enabling `Alt+Drag` rectangular / column selection across lines.
+pub fn rectangular_selection() -> Extension {
+    facet_of::<RectangularSelectionFacet>(true)
+}
+
 /// GPUI event emitted by [`EditorView`] for `cx.subscribe(...)` consumers.
 #[derive(Clone)]
 pub enum EditorEvent {
@@ -110,12 +128,13 @@ pub enum EditorEvent {
     Blur,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DragGranularity {
     Char,
     Word,
     VisualLine,
     LogicalLine,
+    Rectangular { anchor_pos: Point<Pixels> },
 }
 
 #[derive(Clone, Debug)]
@@ -417,6 +436,15 @@ impl EditorView {
         self.scroll_y
     }
 
+    pub(crate) fn extra_scroll_padding(&self, viewport_h: Pixels) -> Pixels {
+        if *self.state.facet::<ScrollPastEndFacet>() {
+            let theme = self.state.facet::<ThemeFacet>();
+            (viewport_h - theme.line_height - theme.padding_y * 2.0).max(px(0.0))
+        } else {
+            px(0.0)
+        }
+    }
+
     /// Scrolls vertically by `delta_y` pixels (positive scrolls down), clamped to content bounds.
     pub fn scroll_by(&mut self, delta_y: Pixels, cx: &mut Context<Self>) {
         let viewport_h = self
@@ -425,7 +453,9 @@ impl EditorView {
             .map(|s| s.viewport_height)
             .unwrap_or(px(0.0));
         let theme = self.state.facet::<ThemeFacet>();
-        let content_h = self.height_map.total_height() + theme.padding_y * 2.0;
+        let content_h = self.height_map.total_height()
+            + theme.padding_y * 2.0
+            + self.extra_scroll_padding(viewport_h);
         let max_scroll = (content_h - viewport_h).max(px(0.0));
         let next = (self.scroll_y + delta_y).clamp(px(0.0), max_scroll);
         if (f32::from(next) - f32::from(self.scroll_y)).abs() > 0.01 {
@@ -466,7 +496,9 @@ impl EditorView {
         if row_top_doc < visible_top {
             self.scroll_y = row_top_doc.max(px(0.0));
         } else if row_bottom_doc > visible_bottom {
-            let max_scroll = (self.height_map.total_height() + theme.padding_y * 2.0
+            let max_scroll = (self.height_map.total_height()
+                + theme.padding_y * 2.0
+                + self.extra_scroll_padding(viewport_height)
                 - viewport_height)
                 .max(px(0.0));
             self.scroll_y = (row_bottom_doc - (viewport_height - theme.padding_y * 2.0))
@@ -536,6 +568,11 @@ impl EditorView {
         let offset = hit.doc_offset;
         let affinity = hit.affinity;
 
+        let rect_drag = *self.state.facet::<RectangularSelectionFacet>()
+            && event.modifiers.alt
+            && !event.modifiers.control
+            && !event.modifiers.platform;
+
         // Multi-cursor opt-in via `ClickAddsSelectionFacet` (e.g., `Alt+Click`).
         let adds_cursor = self
             .state
@@ -554,7 +591,36 @@ impl EditorView {
                     .user_event(UserEvent::select()),
                 cx,
             );
-            self.drag_state = None;
+            self.drag_state = if rect_drag {
+                Some(DragState {
+                    granularity: DragGranularity::Rectangular {
+                        anchor_pos: event.position,
+                    },
+                    anchor_range: offset..offset,
+                })
+            } else {
+                None
+            };
+            return;
+        }
+
+        if rect_drag {
+            let sel = EditorSelection::create(
+                [SelectionRange::cursor_with_affinity(offset, affinity)],
+                0,
+            );
+            let _ = self.dispatch(
+                TransactionSpec::new()
+                    .selection(sel)
+                    .user_event(UserEvent::select()),
+                cx,
+            );
+            self.drag_state = Some(DragState {
+                granularity: DragGranularity::Rectangular {
+                    anchor_pos: event.position,
+                },
+                anchor_range: offset..offset,
+            });
             return;
         }
 
@@ -703,6 +769,49 @@ impl EditorView {
             return;
         };
 
+        if let DragGranularity::Rectangular { anchor_pos } = drag.granularity {
+            let min_x = anchor_pos.x.min(event.position.x);
+            let max_x = anchor_pos.x.max(event.position.x);
+            let min_y = anchor_pos.y.min(event.position.y);
+            let max_y = anchor_pos.y.max(event.position.y);
+            let left_to_right = event.position.x >= anchor_pos.x;
+
+            let doc = self.state.doc();
+            let mut ranges = Vec::new();
+            for vr in &snapshot.visual_rows {
+                let row_bottom = vr.y_top + vr.height;
+                if row_bottom >= min_y && vr.y_top <= max_y {
+                    let mid_y = vr.y_top + vr.height * 0.5;
+                    let left_hit = snapshot.hit_test_point(point(min_x, mid_y), doc);
+                    let right_hit = snapshot.hit_test_point(point(max_x, mid_y), doc);
+                    let range = if left_to_right {
+                        SelectionRange::range(left_hit.doc_offset, right_hit.doc_offset)
+                    } else {
+                        SelectionRange::range(right_hit.doc_offset, left_hit.doc_offset)
+                    };
+                    ranges.push(range);
+                }
+            }
+            if !ranges.is_empty() {
+                let main_idx = if event.position.y >= anchor_pos.y {
+                    ranges.len() - 1
+                } else {
+                    0
+                };
+                let sel = EditorSelection::create(ranges, main_idx);
+                if sel != *self.state.selection() {
+                    let _ = self.dispatch(
+                        TransactionSpec::new()
+                            .selection(sel)
+                            .user_event(UserEvent::select())
+                            .scroll_into_view(true),
+                        cx,
+                    );
+                }
+            }
+            return;
+        }
+
         let hit = snapshot.hit_test_point(event.position, self.state.doc());
         let offset = hit.doc_offset;
         let mut affinity = hit.affinity;
@@ -750,6 +859,7 @@ impl EditorView {
                     (drag.anchor_range.start, hovered.end)
                 }
             }
+            DragGranularity::Rectangular { .. } => return,
         };
 
         let sel = EditorSelection::create(

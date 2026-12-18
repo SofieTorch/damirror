@@ -63,5 +63,5 @@ let spec = set_diagnostics_spec([
 - **`lint_field()`** — `LintField` tracking pull + push diagnostics and dynamically toggling the docked bottom Diagnostics Panel via `PanelFacet`.
 - **`lint_decorations()`** — `ViewPlugin` rendering viewport-sliced wavy underlines & subtle tints in theme-adaptive Dark/Light colors.
 - **`lint_tooltip()`** — `hover_tooltip(...)` card showing severity, message, source tag, and clickable quick-fix buttons when hovering over a squiggle.
-- **`lint_gutter()`** — clickable gutter column (`●` error, `▲` warning, `ℹ` info, `◆` hint) that jumps to the diagnostic and opens the panel.
+- **`lint_gutter()`** — clickable gutter column (`●` error, `▲` warning, `○` info, `◆` hint) that jumps to the diagnostic and opens the panel.
 - **`lint_keymap()`** — `Mod-Shift-m` (toggle Diagnostics Panel), `F8` / `Alt-F8` (next diagnostic), and `Shift-F8` (previous diagnostic).

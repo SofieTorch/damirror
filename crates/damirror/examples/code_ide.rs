@@ -17,9 +17,10 @@
 use damirror::{
     Compartment, CompletionKind, CompletionOption, CompletionResult, Diagnostic, DiagnosticAction,
     Editor, EditorEvent, EditorState, EditorTheme, EditorView, FoldAll, FoldField, LintField,
-    OpenSearch, Text, ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, autocomplete_ext,
-    basic_setup, bracket_matching, close_brackets, code_folding, completion_source_fn, lint_ext,
-    linter_fn, rust_language, search_ext, theme_override, typst_language,
+    OpenSearch, Text, ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, auto_indent,
+    autocomplete_ext, basic_setup, bracket_matching, close_brackets, code_folding,
+    completion_source_fn, highlight_selection_matches, lint_ext, linter_fn, placeholder,
+    rust_language, scroll_past_end, search_ext, theme_override, typst_language,
 };
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -279,12 +280,16 @@ impl CodeIdeApp {
                 lang_compartment.of(rust_language()),
                 bracket_matching(),
                 close_brackets(),
+                auto_indent(),
                 code_folding(),
                 lint_ext(),
                 linter_fn(demo_linter),
                 autocomplete_ext(),
                 code_completions(),
                 search_ext(),
+                highlight_selection_matches(),
+                scroll_past_end(),
+                placeholder("Start typing Rust or Typst code…"),
             ),
         );
 

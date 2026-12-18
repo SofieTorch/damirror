@@ -32,22 +32,25 @@ pub use damirror_view::{
     EditorTheme, EditorView, Gutter, GutterFacet, GutterHit, GutterMarker, HitTestResult,
     HoverTooltipFacet, HoverTooltipSource, InlineDeco, InteractiveRegion, KeyBinding, KeyPattern,
     KeymapFacet, LaidOutLine, LinePiece, LineProjection, LineStyle, LineVisualRow, LineWrapping,
-    MarkStyle, Panel, PanelFacet, PanelPosition, RichSegment, RichVisualRow, ThemeFacet,
-    ThemeOverride, TooltipBuilder, TooltipFacet, TooltipSpec, TripleClickBehavior,
-    TripleClickBehaviorFacet, UpdateListenerFacet, ViewPlugin, ViewUpdate, Viewport, VisualRow,
-    Widget, click_adds_selection, click_adds_selection_when, decorations, gutter,
-    highlight_active_line, highlight_active_line_color, hover_tooltip, keymap, line_numbers,
-    line_wrapping, panel, skip_atomic_ranges, theme, theme_override, tooltip,
-    triple_click_behavior, update_listener, view_plugin,
+    MarkStyle, Panel, PanelFacet, PanelPosition, PlaceholderFacet, RectangularSelectionFacet,
+    RichSegment, RichVisualRow, ScrollPastEndFacet, ThemeFacet, ThemeOverride, TooltipBuilder,
+    TooltipFacet, TooltipSpec, TripleClickBehavior, TripleClickBehaviorFacet, UpdateListenerFacet,
+    ViewPlugin, ViewUpdate, Viewport, VisualRow, Widget, click_adds_selection,
+    click_adds_selection_when, decorations, gutter, highlight_active_line,
+    highlight_active_line_color, hover_tooltip, keymap, line_numbers, line_wrapping, panel,
+    placeholder, rectangular_selection, scroll_past_end, skip_atomic_ranges, theme, theme_override,
+    tooltip, triple_click_behavior, update_listener, view_plugin,
 };
 
 #[cfg(feature = "commands")]
 pub use damirror_commands::{
-    HistoryConfig, HistoryField, HistoryState, default_keymap, delete_backward_spec,
+    CommentTokensFacet, HistoryConfig, HistoryField, HistoryState, comment_tokens,
+    copy_line_down_spec, copy_line_up_spec, default_keymap, delete_backward_spec,
     delete_forward_spec, delete_line_backward_spec, delete_word_backward_spec, history,
-    history_keymap, history_with_config, insert_tab_spec, insert_text_spec, move_doc_boundary_spec,
-    move_horizontal_spec, move_line_boundary_spec, redo, redo_spec, select_all_spec, selected_text,
-    undo, undo_spec,
+    history_keymap, history_with_config, indent_less_spec, indent_more_spec, insert_tab_spec,
+    insert_text_spec, move_doc_boundary_spec, move_horizontal_spec, move_line_boundary_spec,
+    move_line_down_spec, move_line_up_spec, redo, redo_spec, select_all_spec, selected_text,
+    toggle_line_comment_spec, undo, undo_spec,
 };
 
 #[cfg(feature = "autocomplete")]
@@ -62,8 +65,8 @@ pub use damirror_autocomplete::{
 pub use damirror_search::{
     CloseSearch, OpenSearch, SearchField, SearchQuery, SearchState, SetSearchQuery,
     ToggleCaseSensitive, ToggleWholeWord, find_all_matches, find_next_spec, find_previous_spec,
-    open_search_spec, replace_all_spec, replace_next_spec, search as search_ext, search_keymap,
-    select_next_occurrence_spec,
+    highlight_selection_matches, open_search_spec, replace_all_spec, replace_next_spec,
+    search as search_ext, search_keymap, select_next_occurrence_spec,
 };
 
 #[cfg(feature = "language")]
@@ -71,10 +74,10 @@ pub use damirror_language::{
     BracketMatch, DefaultFoldService, FoldAll, FoldAtLine, FoldField, FoldRange, FoldService,
     FoldServiceFacet, FoldSpan, FoldState, HighlightStyle, HighlightStyleFacet, HighlightTag,
     RustTokenizer, SyntaxField, SyntaxProvider, ToggleFoldAtLine, Token, TypstTokenizer, UnfoldAll,
-    UnfoldAtLine, bracket_matching, close_brackets, code_folding, default_fold_service,
-    find_matching_bracket, fold_all, fold_code, fold_field, fold_gutter, fold_keymap, fold_service,
-    foldable_range, highlight_style, language as language_ext, language_fn, rust_language,
-    typst_language, unfold_all, unfold_code,
+    UnfoldAtLine, auto_indent, bracket_matching, close_brackets, code_folding,
+    default_fold_service, find_matching_bracket, fold_all, fold_code, fold_field, fold_gutter,
+    fold_keymap, fold_service, foldable_range, highlight_style, language as language_ext,
+    language_fn, rust_language, typst_language, unfold_all, unfold_code,
 };
 
 #[cfg(feature = "lint")]
@@ -91,6 +94,7 @@ pub use damirror_lint::{
 /// - [`default_keymap`] (`damirror-commands`: standard navigation, editing, clipboard)
 /// - [`history()`] (`damirror-commands`: coalescing Undo/Redo + `Mod-z` / `Mod-Shift-z`)
 /// - [`click_adds_selection()`] (`damirror-view`: `Alt+Click` multi-cursor)
+/// - [`rectangular_selection()`] (`damirror-view`: `Alt+Drag` column box selection)
 /// - [`line_numbers`] (`damirror-view`: auto-sized gutter column)
 /// - [`highlight_active_line`] (`damirror-view`: active-line background `ViewPlugin`)
 /// - [`line_wrapping`]`(true)` (`damirror-view`)
@@ -102,6 +106,7 @@ pub fn basic_setup() -> Extension {
         line_numbers(),
         highlight_active_line(),
         click_adds_selection(),
+        rectangular_selection(),
         line_wrapping(true),
     )
         .into_extension()

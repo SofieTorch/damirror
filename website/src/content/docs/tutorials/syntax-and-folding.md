@@ -70,10 +70,11 @@ let ini_language = language_fn(|doc: &Text| {
 });
 ```
 
-## Bracket Matching & Auto-Closing
+## Bracket Matching, Auto-Closing & Smart Indentation
 
 - **`bracket_matching()`** (`ViewPlugin`): highlights matching `()`, `[]`, and `{}` pairs next to the cursor with subtle background + underline, and flags unmatched brackets in wavy red.
 - **`close_brackets()`** (`TransactionExtender`): auto-closes `(`, `[`, `{`, `"`, and `` ` ``, skips over existing closing delimiters when re-typed, and deletes empty pairs together on Backspace.
+- **`auto_indent()`** (`TransactionExtender`): preserves leading indentation on `Enter`, adds one `TabSize` indent level after `{`/`(`/`[`, splits `{|}` cleanly across 3 lines, and dedents `}`/`]`/`)` typed on an indented line.
 
 ## Clickable Code Folding
 

@@ -300,6 +300,42 @@ pub fn line_wrapping(enabled: bool) -> Extension {
     facet_of::<LineWrapping>(enabled)
 }
 
+/// Facet providing muted placeholder text displayed when the document is empty
+/// (mirroring CodeMirror 6's `placeholder`).
+pub struct PlaceholderFacet;
+
+impl Facet for PlaceholderFacet {
+    type Input = SharedString;
+    type Output = Option<SharedString>;
+
+    fn combine(inputs: &[&SharedString]) -> Option<SharedString> {
+        inputs.iter().find(|s| !s.is_empty()).map(|s| (*s).clone())
+    }
+}
+
+/// Displays muted placeholder hint text whenever the document is empty.
+pub fn placeholder(text: impl Into<SharedString>) -> Extension {
+    facet_of::<PlaceholderFacet>(text.into())
+}
+
+/// Facet allowing the editor to scroll past the final line by nearly one viewport height
+/// (mirroring CodeMirror 6's `scrollPastEnd`).
+pub struct ScrollPastEndFacet;
+
+impl Facet for ScrollPastEndFacet {
+    type Input = bool;
+    type Output = bool;
+
+    fn combine(inputs: &[&bool]) -> bool {
+        inputs.first().copied().copied().unwrap_or(false)
+    }
+}
+
+/// Allows scrolling past the last line so the bottom of the document can sit near the top.
+pub fn scroll_past_end() -> Extension {
+    facet_of::<ScrollPastEndFacet>(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

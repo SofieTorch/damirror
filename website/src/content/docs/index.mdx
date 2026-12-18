@@ -3,7 +3,7 @@ title: damirror
 description: An extensible, CodeMirror 6-inspired text and rich-document editor component in Rust for stock GPUI.
 template: splash
 hero:
-  tagline: A CodeMirror 6-inspired, infinitely extensible editor component in Rust for stock GPUI — from fast code editing to Obsidian-like live preview and interactive GPUI widgets.
+  tagline: A CodeMirror 6-inspired, infinitely extensible editor component in Rust for stock GPUI — from a full Rust IDE with syntax highlighting, folding, and diagnostics to Obsidian-like live preview and interactive widgets.
   actions:
     - text: Quick Start
       link: ./getting-started/quick-start/
@@ -19,7 +19,9 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 ## Try `damirror` Live in Your Browser
 
-This is the **real Rust + GPUI 0.3 editor** compiled to WebAssembly (WebGPU with automatic WebGL2 fallback) — zero DOM editor hacks, zero JavaScript editing logic. Click inside to type, toggle the checkboxes, flip or edit the `#flashcard(...)` card, press **`/`** for autocomplete, **`Cmd/Ctrl+F`** for Find & Replace, or **`Cmd/Ctrl+D`** for multi-cursor editing.
+This is the **real Rust + GPUI 0.3 editor** compiled to WebAssembly (WebGPU with automatic WebGL2 fallback) — zero DOM editor hacks, zero JavaScript editing logic.
+
+Switch between the **Code IDE** (Rust syntax highlighting, clickable `▾` code folding, live diagnostics with hover 1-click Quick Fixes, `Mod+Shift+M` diagnostics panel, `Alt+↑/↓` line move, `Mod+/` comments, `Alt+Drag` column selection, `Mod+F` Find & Replace) and **Typst Studio** (live preview, mixed inline font sizes, clickable checkboxes, flippable `#flashcard(...)` widgets, and `/` slash commands).
 
 <div class="live-demo-shell">
   <iframe
@@ -34,22 +36,26 @@ This is the **real Rust + GPUI 0.3 editor** compiled to WebAssembly (WebGPU with
 
 <CardGrid stagger>
   <Card title="100% CodeMirror 6 Architecture" icon="puzzle">
-    Built around immutable `EditorState`, `ChangeSet`, `StateField`, `Facet` with `Precedence`, `StateEffect`, and live-reconfigurable `Compartment`s. Even keybindings, undo/redo, gutters, search, and autocomplete are external plugins.
+    Built around immutable `EditorState`, `ChangeSet`, `StateField`, `Facet` with `Precedence`, `StateEffect`, and live-reconfigurable `Compartment`s. All five official plugins (`commands`, `language`, `lint`, `autocomplete`, `search`) depend strictly on public APIs.
   </Card>
-  <Card title="Stock GPUI 0.3 — Zero Forks" icon="rocket">
-    No vendored or patched GPUI required. A dual-path `LaidOutLine` (`Uniform` via `WrappedLine` + `Rich` via `ShapedLine`) unlocks mixed inline font sizes, shared typographic baselines, and interactive inline GPUI `AnyElement` widgets on stock GPUI.
+  <Card title="IDE-Grade Code Editing Out of the Box" icon="laptop">
+    `damirror-language` and `damirror-lint` bring live-swappable syntax highlighting, bracket matching, auto-closing & auto-indent, clickable code folding, wavy diagnostic squiggles, hover Quick-Fix cards, and a docked Diagnostics Panel.
   </Card>
   <Card title="Lossless Plain Text + Rich Live Preview" icon="document">
-    Documents stay flat UTF-8 `ropey::Rope` plain text on disk while plugins layer hidden syntax markers (`LineProjection`), clickable checkboxes, and full-width interactive GPUI block cards (like flashcards or diagrams).
+    Documents stay flat UTF-8 `ropey::Rope` plain text on disk while plugins layer mixed inline font sizes on a shared baseline (`LaidOutLine::Rich`), hidden syntax markers, clickable checkboxes, and full-width GPUI block widgets.
   </Card>
-  <Card title="Precision VisualRow Cursor Engine" icon="magnifier">
-    Structural visual-row navigation (`goal_x`, soft-wrap `Affinity`, grapheme clusters, multi-cursor, native OS/CJK IME) verified across proportional serif/sans fonts and monospace via automated headless GPUI CoreText stress tests.
+  <Card title="Stock GPUI 0.3 — Zero Forks & WASM-Ready" icon="rocket">
+    No vendored GPUI forks and zero web dependencies in published crates. The `VisualRow` cursor engine (`goal_x`, soft-wrap `Affinity`, multi-cursor, `Alt+Drag` rectangular selection, native OS/CJK IME) runs natively and compiles cleanly to `wasm32`.
   </Card>
 </CardGrid>
 
 ## Run Locally (Native Desktop)
 
 ```sh
+# Full 5-plugin Code IDE: Rust/Typst syntax, clickable folding, live diagnostics
+# with hover Quick Fixes, Find & Replace, autocomplete, and polish commands
+cargo run -p damirror --example code_ide
+
 # Obsidian-like Typst Studio: live preview, mixed inline font sizes,
 # clickable checkboxes, flippable flashcards, `/` autocomplete & Mod+F search
 cargo run -p damirror --example typst_studio

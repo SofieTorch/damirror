@@ -71,6 +71,51 @@ pub fn default_keymap() -> Extension {
             let _ = view.dispatch(spec, cx);
             true
         }),
+        KeyBinding::new("Shift-Tab", |view, _, cx| {
+            if let Some(spec) = editing::indent_less_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        // Block indentation, line moving/duplication & line commenting
+        KeyBinding::new("Mod-]", |view, _, cx| {
+            let spec = editing::indent_more_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
+        KeyBinding::new("Mod-[", |view, _, cx| {
+            if let Some(spec) = editing::indent_less_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        KeyBinding::new("Mod-/", |view, _, cx| {
+            let spec = editing::toggle_line_comment_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
+        KeyBinding::new("Alt-Up", |view, _, cx| {
+            if let Some(spec) = editing::move_line_up_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        KeyBinding::new("Alt-Down", |view, _, cx| {
+            if let Some(spec) = editing::move_line_down_spec(view.state()) {
+                let _ = view.dispatch(spec, cx);
+            }
+            true
+        }),
+        KeyBinding::new("Shift-Alt-Up", |view, _, cx| {
+            let spec = editing::copy_line_up_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
+        KeyBinding::new("Shift-Alt-Down", |view, _, cx| {
+            let spec = editing::copy_line_down_spec(view.state());
+            let _ = view.dispatch(spec, cx);
+            true
+        }),
         // Character horizontal motion
         KeyBinding::new("Left", |view, _, cx| {
             let spec = editing::move_horizontal_spec(view.state(), true, false, false);

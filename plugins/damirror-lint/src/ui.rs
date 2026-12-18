@@ -149,7 +149,8 @@ fn render_diagnostic_tooltip(
     state: &EditorState,
     view: &Entity<EditorView>,
 ) -> AnyElement {
-    let is_dark = state.facet::<ThemeFacet>().background.l < 0.5;
+    let theme = state.facet::<ThemeFacet>();
+    let is_dark = theme.background.l < 0.5;
     let (card_bg, card_border, fg, muted, btn_bg, btn_border) = if is_dark {
         (
             rgb(0x1e1e2e),
@@ -194,6 +195,7 @@ fn render_diagnostic_tooltip(
             .gap(px(6.0))
             .child(
                 div()
+                    .font_family(theme.font_family.clone())
                     .text_color(sev_color)
                     .font_weight(FontWeight::BOLD)
                     .child(diag.severity.icon()),
@@ -307,7 +309,7 @@ impl Gutter for LintGutter {
     }
 }
 
-/// Clickable gutter column displaying the highest severity icon (`●`, `▲`, `ℹ`, `◆`)
+/// Clickable gutter column displaying the highest severity icon (`●`, `▲`, `○`, `◆`)
 /// for each line with diagnostics. Clicking a marker jumps to that diagnostic and opens
 /// the diagnostics panel.
 pub fn lint_gutter() -> Extension {
@@ -332,7 +334,8 @@ impl Panel for LintPanel {
         _window: &mut Window,
         _cx: &mut App,
     ) -> AnyElement {
-        let is_dark = state.facet::<ThemeFacet>().background.l < 0.5;
+        let theme = state.facet::<ThemeFacet>();
+        let is_dark = theme.background.l < 0.5;
         let (bg, border, fg, muted, row_bg, btn_bg) = if is_dark {
             (
                 rgb(0x181825),
@@ -449,6 +452,7 @@ impl Panel for LintPanel {
                             })
                             .child(
                                 div()
+                                    .font_family(theme.font_family.clone())
                                     .text_color(sev_color)
                                     .font_weight(FontWeight::BOLD)
                                     .child(diag.severity.icon()),

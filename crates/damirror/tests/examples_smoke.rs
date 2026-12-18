@@ -525,9 +525,25 @@ fn main() {
                             ed.state().doc().to_string().ends_with("()"),
                             "close_brackets must auto-close `(` into `()`"
                         );
+                        // Verify auto_indent splits empty `(|)` across lines cleanly!
+                        let mid = ed.state().doc().len_bytes() - 1;
+                        let _ = ed.dispatch(
+                            TransactionSpec::new()
+                                .insert(mid, "\n")
+                                .cursor(mid + 1)
+                                .user_event(UserEvent::input_type()),
+                            cx,
+                        );
+                        assert!(
+                            ed.state().doc().to_string().ends_with("(\n    \n)"),
+                            "auto_indent must split `(|)` with 4-space indented middle line"
+                        );
+                        // Clear document completely to exercise empty-doc placeholder() rendering!
+                        let total = ed.state().doc().len_bytes();
+                        let _ = ed.dispatch(TransactionSpec::new().delete(0..total), cx);
                     });
                 })
-                .expect("code_ide unfold all + close_brackets verified");
+                .expect("code_ide unfold all + close_brackets + auto_indent + placeholder verified");
             draw_frame(ide_win.into(), cx);
 
             cx.update(|cx| cx.quit());

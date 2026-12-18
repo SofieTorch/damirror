@@ -3,13 +3,14 @@ import starlight from '@astrojs/starlight';
 
 const siteUrl = process.env.SITE_URL || 'https://sofietorch.github.io';
 const basePath = process.env.BASE_PATH || '';
+const isDevPreview = process.env.DOCS_CHANNEL === 'dev' || basePath.endsWith('/dev');
 
 export default defineConfig({
   site: siteUrl,
   base: basePath || '/',
   integrations: [
     starlight({
-      title: 'damirror',
+      title: isDevPreview ? 'damirror · dev' : 'damirror',
       description:
         'An extensible, CodeMirror 6-inspired text and rich-document editor component in Rust for stock GPUI.',
       customCss: ['./src/styles/custom.css'],

@@ -31,7 +31,7 @@ impl Severity {
     pub const fn icon(self) -> &'static str {
         match self {
             Self::Hint => "◆",
-            Self::Info => "ℹ",
+            Self::Info => "○",
             Self::Warning => "▲",
             Self::Error => "●",
         }

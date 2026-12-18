@@ -25,7 +25,7 @@ use crate::layout::{
 };
 use crate::overlay::{HoverTooltipFacet, TooltipFacet, TooltipSpec};
 use crate::plugin::Viewport;
-use crate::theme::{LineWrapping, ThemeFacet};
+use crate::theme::{LineWrapping, PlaceholderFacet, ScrollPastEndFacet, ThemeFacet};
 use crate::view::EditorView;
 
 /// Low-level GPUI element rendered inside [`EditorView`].
@@ -54,6 +54,7 @@ pub struct EditorPrepaintState {
     total_content_height: Pixels,
     gutter_total_width: Pixels,
     gutter_cells: Vec<PreparedGutterCell>,
+    placeholder_line: Option<(gpui::Point<Pixels>, Pixels, ShapedLine)>,
     inline_widgets: Vec<AnyElement>,
     block_widgets: Vec<AnyElement>,
     tooltips: Vec<AnyElement>,
@@ -165,8 +166,14 @@ impl Element for EditorElement {
         let wrap_width = if wrapping { Some(content_width) } else { None };
 
         // Clamp scroll_y if viewport resized taller.
+        let extra_scroll = if *state.facet::<ScrollPastEndFacet>() {
+            (bounds.size.height - theme.line_height - theme.padding_y * 2.0).max(px(0.0))
+        } else {
+            px(0.0)
+        };
         let total_before = self.view.read(cx).height_map.total_height();
-        let max_scroll = (total_before + theme.padding_y * 2.0 - bounds.size.height).max(px(0.0));
+        let max_scroll =
+            (total_before + theme.padding_y * 2.0 + extra_scroll - bounds.size.height).max(px(0.0));
         if scroll_y > max_scroll {
             scroll_y = max_scroll;
             self.view.update(cx, |view, _| view.scroll_y = scroll_y);
@@ -516,6 +523,34 @@ impl Element for EditorElement {
         snapshot.interactive_regions = interactive_regions;
         snapshot.gutter_hits = gutter_hits;
 
+        let placeholder_line = if doc.is_empty()
+            && marked_range.is_none()
+            && let Some(hint) = state.facet::<PlaceholderFacet>().as_ref()
+            && !hint.is_empty()
+        {
+            let run = TextRun {
+                len: hint.len(),
+                font: Font {
+                    family: theme.font_family.clone(),
+                    features: FontFeatures::default(),
+                    fallbacks: None,
+                    weight: FontWeight::NORMAL,
+                    style: FontStyle::Normal,
+                },
+                color: theme.gutter_foreground,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped =
+                window
+                    .text_system()
+                    .shape_line(hint.clone(), theme.font_size, &[run], None);
+            Some((content_origin, theme.line_height, shaped))
+        } else {
+            None
+        };
+
         let total_content_height = self.view.update(cx, |view, cx| {
             let mut any_height_changed = false;
             for (idx, h) in measured_heights {
@@ -531,7 +566,7 @@ impl Element for EditorElement {
                     cx.notify();
                 }
             }
-            view.height_map.total_height() + theme.padding_y * 2.0
+            view.height_map.total_height() + theme.padding_y * 2.0 + extra_scroll
         });
 
         EditorPrepaintState {
@@ -542,6 +577,7 @@ impl Element for EditorElement {
             total_content_height,
             gutter_total_width,
             gutter_cells,
+            placeholder_line,
             inline_widgets,
             block_widgets,
             tooltips,
@@ -721,6 +757,11 @@ impl Element for EditorElement {
             // 5. Block GPUI widgets (attached & replacements)
             for elem in &mut prepaint.block_widgets {
                 elem.paint(window, cx);
+            }
+
+            // 5b. Empty-document placeholder hint (`PlaceholderFacet`)
+            if let Some((origin, lh, shaped)) = &prepaint.placeholder_line {
+                let _ = shaped.paint(*origin, *lh, TextAlign::Left, None, window, cx);
             }
 
             // 6. Caret(s)

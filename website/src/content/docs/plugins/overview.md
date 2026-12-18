@@ -8,9 +8,9 @@ Every official plugin crate lives in its own Cargo package under `plugins/` (cle
 ## `damirror-commands`
 
 Standard text editing, navigation, and coalescing undo/redo:
-- `default_keymap()` — character/word/visual-line/page/doc movement, Shift-select, Backspace/Delete/word-delete, clipboard Copy/Cut/Paste, `Mod-a` Select All, and `Escape` multi-cursor collapse (registered at `Precedence::Low`).
+- `default_keymap()` — character/word/visual-line/page/doc movement, Shift-select, Backspace/Delete/word-delete, clipboard Copy/Cut/Paste, `Mod-a` Select All, `Alt-Up`/`Alt-Down` Move Line, `Shift-Alt-Up`/`Down` Copy Line, `Mod-]`/`Mod-[`/`Shift-Tab` Indent/Dedent, `Mod-/` Toggle Line Comment (configurable via `comment_tokens`), and `Escape` multi-cursor collapse (registered at `Precedence::Low`).
 - `history()` / `history_with_config(HistoryConfig)` — `ChangeSet::invert` + 500ms typing coalescing via `ChangeSet::compose` + `Mod-z` / `Mod-Shift-z`.
-- Pure command builders (`insert_text_spec`, `delete_backward_spec`, `move_horizontal_spec`, `undo_spec`, `redo_spec`, etc.) that work headlessly in unit tests.
+- Pure command builders (`insert_text_spec`, `delete_backward_spec`, `move_line_up_spec`, `indent_more_spec`, `toggle_line_comment_spec`, `undo_spec`, `redo_spec`, etc.) that work headlessly in unit tests.
 
 ## `damirror-autocomplete`
 
@@ -23,7 +23,8 @@ Generic completion and slash-command engine:
 
 Find & Replace and multi-cursor occurrence selection:
 - `SearchField` + `DecorationsFacet` match & active-match highlights.
-- Stateful docked Find & Replace bar via `ViewPlugin::panel` (dogfooding single-line `EditorView` inputs).
+- Stateful docked Find & Replace bar via `ViewPlugin::panel` (dogfooding single-line `EditorView` inputs with `placeholder(...)`).
+- `highlight_selection_matches()` — highlights all other visible occurrences of the currently selected word/text.
 - `search_keymap()` (`Mod-f`, `Mod-g`, `Mod-Shift-g`, `Mod-d` Select Next Occurrence, `Escape`).
 
 ## `damirror-language`
@@ -31,7 +32,7 @@ Find & Replace and multi-cursor occurrence selection:
 Parser-agnostic language intelligence (`@codemirror/language` counterpart), 100% pure Rust & WASM-safe:
 - `SyntaxProvider`, `HighlightTag`, `HighlightStyle` (built-in Catppuccin Mocha dark & GitHub Light palettes with automatic `ThemeFacet` switching), `SyntaxField`, and `language_ext()` / `language_fn()`.
 - Built-in pure-Rust tokenizers: `rust_language()` and `typst_language()` (live-swappable inside a `Compartment`).
-- `bracket_matching()` (`ViewPlugin` highlighting matched `()`/`[]`/`{}` pairs and red unmatched brackets) and `close_brackets()` (`TransactionExtender` for auto-close, closer skip-over, and paired Backspace).
+- `bracket_matching()` (`ViewPlugin` highlighting matched `()`/`[]`/`{}` pairs and red unmatched brackets), `close_brackets()` (`TransactionExtender` for auto-close, closer skip-over, and paired Backspace), and `auto_indent()` (indentation preservation, block opener indent, `{|}` split, and closing-brace dedent).
 - `code_folding()` (`FoldServiceFacet`, `FoldField`, clickable `▾`/`▸` `fold_gutter()`, clickable `⋯ N lines` fold pills via `Decoration::replace_block`, `AtomicRanges` cursor skipping, and `fold_keymap()`).
 
 ## `damirror-lint`

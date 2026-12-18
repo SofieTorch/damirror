@@ -41,10 +41,11 @@ pub use plugin::{
     ViewPlugin, Viewport, highlight_active_line, highlight_active_line_color, view_plugin,
 };
 pub use theme::{
-    EditorTheme, LineWrapping, ThemeFacet, ThemeOverride, line_wrapping, theme, theme_override,
+    EditorTheme, LineWrapping, PlaceholderFacet, ScrollPastEndFacet, ThemeFacet, ThemeOverride,
+    line_wrapping, placeholder, scroll_past_end, theme, theme_override,
 };
 pub use view::{
     ClickAddsSelectionFacet, ClickAddsSelectionFn, Editor, EditorEvent, EditorView,
-    UpdateListenerFacet, ViewUpdate, click_adds_selection, click_adds_selection_when,
-    update_listener,
+    RectangularSelectionFacet, UpdateListenerFacet, ViewUpdate, click_adds_selection,
+    click_adds_selection_when, rectangular_selection, update_listener,
 };

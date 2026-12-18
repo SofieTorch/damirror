@@ -8,12 +8,14 @@
 //! - **Built-in pure-Rust tokenizers**: [`rust_language`] ([`RustTokenizer`]) and
 //!   [`typst_language`] ([`TypstTokenizer`])
 //! - **Bracket intelligence**: [`bracket_matching`] and [`close_brackets`]
+//! - **Smart indentation**: [`auto_indent`]
 //! - **Interactive code folding**: [`code_folding`], [`fold_gutter`], [`fold_keymap`],
 //!   [`FoldService`], [`FoldField`], [`FoldAtLine`], [`UnfoldAtLine`], [`ToggleFoldAtLine`]
 
 pub mod brackets;
 pub mod folding;
 pub mod highlight;
+pub mod indent;
 pub mod languages;
 
 pub use brackets::{BracketMatch, bracket_matching, close_brackets, find_matching_bracket};
@@ -27,6 +29,7 @@ pub use highlight::{
     HighlightStyle, HighlightStyleFacet, HighlightTag, SyntaxField, SyntaxProvider, Token,
     highlight_style, language, language_fn,
 };
+pub use indent::auto_indent;
 pub use languages::{RustTokenizer, TypstTokenizer, rust_language, typst_language};
 
 #[cfg(test)]
@@ -260,5 +263,44 @@ let fence = 1;
             .unwrap()
             .into_state();
         assert!(expanded.field::<FoldField>().spans().is_empty());
+    }
+
+    #[test]
+    fn auto_indent_splits_braces_preserves_indent_and_dedents_closers() {
+        // 1. Pressing Enter inside `fn f() {|}` splits onto indented middle line + closing `}`
+        let state = EditorState::create_with_selection(
+            "fn f() {}",
+            EditorSelection::cursor(8),
+            auto_indent(),
+        );
+        let after_enter = state
+            .update(
+                TransactionSpec::new()
+                    .insert(8, "\n")
+                    .cursor(9)
+                    .user_event(UserEvent::input_type()),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(after_enter.doc().to_string(), "fn f() {\n    \n}");
+        assert_eq!(after_enter.selection().main().head, 13);
+
+        // 2. Typing `}` on an indented whitespace-only line dedents by 1 tab stop
+        let indented = EditorState::create_with_selection(
+            "fn f() {\n    ",
+            EditorSelection::cursor(13),
+            auto_indent(),
+        );
+        let dedented = indented
+            .update(
+                TransactionSpec::new()
+                    .insert(13, "}")
+                    .cursor(14)
+                    .user_event(UserEvent::input_type()),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(dedented.doc().to_string(), "fn f() {\n}");
+        assert_eq!(dedented.selection().main().head, 10);
     }
 }
