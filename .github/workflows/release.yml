@@ -12,14 +12,16 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   publish:
-    name: Verify & Publish to crates.io
+    name: Verify, Publish & Create GitHub Release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +52,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "damirror-linux"
+          cache-on-failure: true
 
       - name: Verify git tag matches workspace version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -121,3 +126,44 @@ jobs:
             # Give crates.io index a brief moment before dependent crates resolve this version.
             sleep 15
           done
+
+      - name: Create GitHub Release linked to crates.io & docs.rs
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+
+          PRERELEASE_FLAG=""
+          if [[ "${VER}" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          NOTES="$(cat <<EOF
+          ### Published Crates (\`${VER}\`)
+
+          | Crate | crates.io | API Docs |
+          | :--- | :--- | :--- |
+          | \`damirror\` (facade) | [crates.io/crates/damirror/${VER}](https://crates.io/crates/damirror/${VER}) | [docs.rs/damirror/${VER}](https://docs.rs/damirror/${VER}) |
+          | \`damirror-state\` | [crates.io/crates/damirror-state/${VER}](https://crates.io/crates/damirror-state/${VER}) | [docs.rs/damirror-state/${VER}](https://docs.rs/damirror-state/${VER}) |
+          | \`damirror-view\` | [crates.io/crates/damirror-view/${VER}](https://crates.io/crates/damirror-view/${VER}) | [docs.rs/damirror-view/${VER}](https://docs.rs/damirror-view/${VER}) |
+          | \`damirror-commands\` | [crates.io/crates/damirror-commands/${VER}](https://crates.io/crates/damirror-commands/${VER}) | [docs.rs/damirror-commands/${VER}](https://docs.rs/damirror-commands/${VER}) |
+          | \`damirror-autocomplete\` | [crates.io/crates/damirror-autocomplete/${VER}](https://crates.io/crates/damirror-autocomplete/${VER}) | [docs.rs/damirror-autocomplete/${VER}](https://docs.rs/damirror-autocomplete/${VER}) |
+          | \`damirror-search\` | [crates.io/crates/damirror-search/${VER}](https://crates.io/crates/damirror-search/${VER}) | [docs.rs/damirror-search/${VER}](https://docs.rs/damirror-search/${VER}) |
+
+          **Guides & Tutorials:** https://sofietorch.github.io/damirror/
+          EOF
+          )"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} already exists; updating notes..."
+            gh release edit "${TAG}" --notes "${NOTES}"
+          else
+            gh release create "${TAG}" \
+              --title "damirror ${TAG}" \
+              --notes "${NOTES}" \
+              --generate-notes \
+              ${PRERELEASE_FLAG}
+          fi

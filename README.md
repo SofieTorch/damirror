@@ -1,5 +1,11 @@
 # `damirror`
 
+[![Crates.io](https://img.shields.io/crates/v/damirror.svg?include_prereleases)](https://crates.io/crates/damirror)
+[![Docs.rs](https://img.shields.io/docsrs/damirror/latest)](https://docs.rs/damirror)
+[![Guides & Tutorials](https://img.shields.io/badge/docs-Starlight-89b4fa)](https://sofietorch.github.io/damirror/)
+[![CI](https://github.com/SofieTorch/damirror/actions/workflows/ci.yml/badge.svg)](https://github.com/SofieTorch/damirror/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE-MIT)
+
 An extensible, CodeMirror 6–inspired text & rich-document editor component in Rust for **stock `gpui 0.3.0`** (no GPUI forks).
 
 Supports both code editing (syntax highlighting, gutters, keymaps, coalescing undo/redo) and Obsidian-like live-preview editing (Typst/Markdown syntax hiding, mixed inline font sizes, clickable inline GPUI widgets, interactive block cards, docked panels, and anchored floating tooltips) while keeping plain-text files 100% lossless on disk.

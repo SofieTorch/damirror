@@ -5,8 +5,15 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  # Faster CI compiles & much smaller/faster Swatinem/rust-cache archives (no giant GPUI DWARF blobs)
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   rust-linux:
@@ -14,6 +21,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting (fail fast)
+        run: cargo fmt --all -- --check
 
       - name: Install GPUI Linux build dependencies
         run: |
@@ -37,15 +52,10 @@ jobs:
             libxcursor-dev \
             libxi-dev
 
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
       - uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+        with:
+          shared-key: "damirror-linux"
+          cache-on-failure: true
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -71,18 +81,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "damirror-macos"
+          cache-on-failure: true
 
       - name: Check all examples compile
         run: cargo check --workspace --examples
 
-      - name: Run CoreText multi-font cursor & layout stress tests
-        run: cargo test -p damirror --test cursor_navigation
-
-      - name: Run end-to-end headless GPUI example smoke tests
-        run: cargo test -p damirror --test examples_smoke
-
-      - name: Run named regression tests
-        run: cargo test -p damirror --test regressions
+      - name: Run CoreText, example smoke, and regression suites
+        run: cargo test -p damirror --test cursor_navigation --test examples_smoke --test regressions
 
   docs-site:
     name: Astro + Starlight Docs Build
