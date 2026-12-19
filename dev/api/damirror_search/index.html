@@ -3,10 +3,10 @@ plugin for <code>damirror</code> — mirroring <code>@codemirror/search</code>.<
 <p>Built <strong>100% on public <code>damirror-state</code>, <code>damirror-view</code>, and <code>damirror-commands</code> APIs</strong>:</p>
 <ul>
 <li><a href="struct.SearchField.html" title="struct damirror_search::SearchField"><code>SearchField</code></a>: tracks query, replace text, case/whole-word options, and all matches.</li>
-<li><a href="../damirror_view/plugin/trait.ViewPlugin.html#method.decorations" title="method damirror_view::plugin::ViewPlugin::decorations"><code>ViewPlugin::decorations</code></a>: highlights visible matches and the
+<li>[<code>ViewPlugin::decorations</code>]: highlights visible matches and the
 active match via <code>Decoration::Mark</code>.</li>
-<li><a href="../damirror_view/plugin/trait.ViewPlugin.html#method.panel" title="method damirror_view::plugin::ViewPlugin::panel"><code>ViewPlugin::panel</code></a>: docks an interactive Find &amp;
-Replace bar whose text boxes dogfood single-line <a href="../damirror_view/view/struct.EditorView.html" title="struct damirror_view::view::EditorView"><code>EditorView</code></a> instances (with full
+<li>[<code>ViewPlugin::panel</code>]: docks an interactive Find &amp;
+Replace bar whose text boxes dogfood single-line [<code>EditorView</code>] instances (with full
 native IME, copy/paste, and selection!).</li>
 <li><a href="fn.search_keymap.html" title="fn damirror_search::search_keymap"><code>search_keymap()</code></a>: <code>Mod-f</code> (open search), <code>Mod-g</code> / <code>Mod-Shift-g</code> (next/prev match),
 <code>Mod-d</code> (select next occurrence), and <code>Escape</code> (close search bar).</li>
