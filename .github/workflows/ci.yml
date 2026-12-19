@@ -62,7 +62,9 @@ jobs:
           cache-on-failure: true
 
       - name: Install clippy-sarif
-        uses: taiki-e/install-action@clippy-sarif
+        uses: taiki-e/install-action@v2
+        with:
+          tool: clippy-sarif
 
       - name: Run Clippy and generate SARIF
         run: |
