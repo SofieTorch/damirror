@@ -1,0 +1,75 @@
+name: Cleanup PR Coverage Preview
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: gh-pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Remove temporary PR coverage site
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout gh-pages branch
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Delete PR coverage folder from gh-pages
+        id: remove
+        run: |
+          set -euo pipefail
+          BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+          if [ "${BRANCH}" != "gh-pages" ]; then
+            echo "removed=false" >> "$GITHUB_OUTPUT"
+            echo "gh-pages branch not checked out; nothing to clean up."
+            exit 0
+          fi
+
+          TARGET="coverage/pr-${{ github.event.pull_request.number }}"
+          if [ ! -d "${TARGET}" ]; then
+            echo "removed=false" >> "$GITHUB_OUTPUT"
+            echo "No coverage preview found at ${TARGET}."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -r "${TARGET}"
+          git commit -m "coverage: remove preview for PR #${{ github.event.pull_request.number }}"
+          git push origin gh-pages
+          echo "removed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Mark PR coverage comment as cleaned up
+        if: steps.remove.outputs.removed == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = '<!-- damirror-coverage-report -->';
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (!existing) return;
+            const note = '\n\n<sub>This PR is closed — temporary coverage preview has been removed.</sub>';
+            if (!existing.body.includes('temporary coverage preview has been removed')) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: existing.body + note,
+              });
+            }

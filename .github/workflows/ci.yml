@@ -118,6 +118,10 @@ jobs:
   coverage:
     name: Test Coverage (cargo-llvm-cov)
     runs-on: ubuntu-latest
+    outputs:
+      lines_pct: ${{ steps.report.outputs.lines_pct }}
+      regions_pct: ${{ steps.report.outputs.regions_pct }}
+      functions_pct: ${{ steps.report.outputs.functions_pct }}
     steps:
       - uses: actions/checkout@v4
 
@@ -156,24 +160,43 @@ jobs:
           shared-key: "damirror-coverage"
           cache-on-failure: true
 
-      - name: Generate coverage reports (LCOV + HTML)
+      - name: Generate coverage reports (HTML + summary)
+        id: report
         run: |
+          set -euo pipefail
+          IGNORE_RE='(tests|examples|benches|tools)/'
+
           cargo llvm-cov --no-report -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
           cargo llvm-cov --no-report -p damirror --test fuzz_state_machine
-          cargo llvm-cov report --lcov --output-path lcov.info
-          cargo llvm-cov report --html --output-dir coverage-html
-          cargo llvm-cov report --summary-only | tee coverage-summary.txt
-          echo '### Test Coverage Summary' >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          cat coverage-summary.txt >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: lcov.info
-          fail_ci_if_error: false
+          cargo llvm-cov report --ignore-filename-regex "${IGNORE_RE}" --lcov --output-path lcov.info
+          cargo llvm-cov report --ignore-filename-regex "${IGNORE_RE}" --html --output-dir coverage-raw
+          if [ -f coverage-raw/html/index.html ]; then
+            mv coverage-raw/html coverage-html
+          else
+            mv coverage-raw coverage-html
+          fi
+
+          mkdir -p coverage-meta
+          cargo llvm-cov report --ignore-filename-regex "${IGNORE_RE}" --summary-only | tee coverage-meta/summary.txt
+          cargo llvm-cov report --ignore-filename-regex "${IGNORE_RE}" --json --summary-only > coverage-meta/summary.json
+
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, pathlib
+          data = json.loads(pathlib.Path("coverage-meta/summary.json").read_text())
+          totals = data.get("data", [{}])[0].get("totals", {})
+          for key in ("lines", "regions", "functions"):
+              pct = totals.get(key, {}).get("percent")
+              val = f"{pct:.2f}%" if isinstance(pct, (int, float)) else "n/a"
+              print(f"{key}_pct={val}")
+          PY
+
+          {
+            echo "### Test Coverage Summary"
+            echo '```'
+            cat coverage-meta/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload browsable HTML coverage artifact
         uses: actions/upload-artifact@v4
@@ -181,11 +204,134 @@ jobs:
           name: coverage-html
           path: coverage-html/
 
+      - name: Upload coverage summary metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-meta
+          path: coverage-meta/
+          retention-days: 3
+
       - name: Upload LCOV artifact
         uses: actions/upload-artifact@v4
         with:
           name: lcov-coverage
           path: lcov.info
+
+  coverage-publish:
+    name: Publish Coverage Preview
+    needs: coverage
+    runs-on: ubuntu-latest
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: gh-pages-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download coverage HTML
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-html
+          path: coverage-html
+
+      - name: Download coverage summary
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-meta
+          path: coverage-meta
+
+      - name: Resolve coverage deployment path
+        id: target
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            PR_NUM="${{ github.event.pull_request.number }}"
+            echo "target_folder=coverage/pr-${PR_NUM}" >> "$GITHUB_OUTPUT"
+            echo "report_url=https://sofietorch.github.io/damirror/coverage/pr-${PR_NUM}/" >> "$GITHUB_OUTPUT"
+            echo "commit_msg=coverage: preview PR #${PR_NUM} (${{ github.event.pull_request.head.sha }})" >> "$GITHUB_OUTPUT"
+          else
+            echo "target_folder=coverage/main" >> "$GITHUB_OUTPUT"
+            echo "report_url=https://sofietorch.github.io/damirror/coverage/main/" >> "$GITHUB_OUTPUT"
+            echo "commit_msg=coverage: update main (${{ github.sha }})" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy coverage HTML to gh-pages
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          branch: gh-pages
+          folder: coverage-html
+          target-folder: ${{ steps.target.outputs.target_folder }}
+          clean: true
+          commit-message: ${{ steps.target.outputs.commit_msg }}
+
+      - name: Comment PR with coverage summary and preview link
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          LINES_PCT: ${{ needs.coverage.outputs.lines_pct }}
+          REGIONS_PCT: ${{ needs.coverage.outputs.regions_pct }}
+          FUNCTIONS_PCT: ${{ needs.coverage.outputs.functions_pct }}
+          REPORT_URL: ${{ steps.target.outputs.report_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- damirror-coverage-report -->';
+            let summary = fs.readFileSync('coverage-meta/summary.txt', 'utf8').trim();
+            if (summary.length > 55000) {
+              summary = summary.slice(0, 55000) + '\n... (truncated; open full HTML report)';
+            }
+            const shortSha = process.env.HEAD_SHA.slice(0, 7);
+            const body = [
+              marker,
+              '### Test Coverage',
+              '',
+              '| Lines | Regions | Functions | Interactive Report |',
+              '| :---: | :---: | :---: | :---: |',
+              `| **${process.env.LINES_PCT}** | **${process.env.REGIONS_PCT}** | **${process.env.FUNCTIONS_PCT}** | [Browse line-by-line →](${process.env.REPORT_URL}) |`,
+              '',
+              '<details>',
+              '<summary>Per-file summary</summary>',
+              '',
+              '```',
+              summary,
+              '```',
+              '',
+              '</details>',
+              '',
+              `<sub>Updated for \`${shortSha}\` · This temporary preview is deleted automatically when the PR closes.</sub>`,
+            ].join('\n');
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Write job summary link
+        run: |
+          echo "Live coverage report: ${{ steps.target.outputs.report_url }}" >> "$GITHUB_STEP_SUMMARY"
 
   gpui-macos:
     name: Headless GPUI, CoreText & Regressions (macOS)
