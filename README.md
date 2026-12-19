@@ -20,7 +20,7 @@ Add `damirror` and `gpui` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-damirror = "0.1.0-alpha.2"
+damirror = "0.1.0-alpha.3"
 gpui = "0.3.0"
 ```
 
@@ -32,7 +32,7 @@ use damirror::{
     auto_indent, basic_setup, bracket_matching, close_brackets,
     code_folding, lint_ext, rust_language, search_ext, theme,
 };
-use gpui::{Context, Entity, IntoElement, Render, Styled, Window};
+use gpui::{AppContext, Context, Entity, IntoElement, Render, Styled, Window};
 
 struct CodePane {
     editor: Entity<EditorView>,

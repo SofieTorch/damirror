@@ -9,15 +9,15 @@
 
 use damirror::{
     Compartment, CompletionKind, CompletionOption, CompletionResult, Diagnostic, DiagnosticAction,
-    EditorState, EditorTheme, EditorView, Extension, FoldAll, FoldField, OpenSearch, Precedence,
-    Text, ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, auto_indent,
-    autocomplete_ext, basic_setup, bracket_matching, close_brackets, code_folding,
-    completion_source_fn, highlight_selection_matches, lint_ext, linter_fn, placeholder,
-    rust_language, scroll_past_end, search_ext, theme_override,
+    EditorState, EditorView, Extension, FoldAll, FoldField, OpenSearch, Precedence, Text,
+    ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, auto_indent, autocomplete_ext,
+    basic_setup, bracket_matching, close_brackets, code_folding, completion_source_fn,
+    highlight_selection_matches, lint_ext, linter_fn, placeholder, rust_language, scroll_past_end,
+    search_ext, theme_override,
 };
 use gpui::{AppContext, Context, Entity, Window, px};
 
-use crate::MONO_FONT;
+use crate::{MONO_FONT, ui};
 
 const CODE_IDE_SAMPLE: &str = r#"//! damirror Code IDE — All 5 Official Plugins Live in Rust + GPUI WebGPU
 //! Try: click `▾` to fold • hover squiggles for 1-click Quick Fixes • Mod+F find
@@ -212,7 +212,7 @@ impl CodeIdeTab {
                 scroll_past_end(),
                 placeholder("Start typing Rust code…"),
                 palette_slot.of(theme_override(ThemeOverride::colors_from(
-                    &EditorTheme::dark(),
+                    &ui::native_editor_theme(true),
                 ))),
                 theme_override(
                     ThemeOverride::new()
@@ -232,11 +232,7 @@ impl CodeIdeTab {
     }
 
     pub(crate) fn set_dark<V>(&self, is_dark: bool, cx: &mut Context<V>) {
-        let base = if is_dark {
-            EditorTheme::dark()
-        } else {
-            EditorTheme::light()
-        };
+        let base = ui::native_editor_theme(is_dark);
         let eff = self
             .palette_slot
             .reconfigure(theme_override(ThemeOverride::colors_from(&base)));

@@ -11,7 +11,7 @@ use crate::extension::{
 };
 use crate::facet::Facet;
 use crate::field::{FieldId, StateField, StateFieldKey};
-use crate::selection::EditorSelection;
+use crate::selection::{EditorSelection, SelectionRange};
 use crate::text::Text;
 use crate::transaction::{Annotation, StateEffect, Transaction, TransactionSpec};
 
@@ -21,9 +21,33 @@ use crate::transaction::{Annotation, StateEffect, Transaction, TransactionSpec};
 pub struct EditorState {
     doc: Text,
     selection: EditorSelection,
-    fields: Arc<HashMap<FieldId, Arc<dyn Any + Send + Sync>>>,
+    pub(crate) fields: Arc<HashMap<FieldId, Arc<dyn Any + Send + Sync>>>,
     facets: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     config: Arc<Configuration>,
+}
+
+fn clamp_selection_to_doc(selection: EditorSelection, doc: &Text) -> EditorSelection {
+    let clamped = selection.clamp(doc.len_bytes());
+    let needs_snap = clamped
+        .ranges()
+        .iter()
+        .any(|r| !doc.is_char_boundary(r.anchor) || !doc.is_char_boundary(r.head));
+    if !needs_snap {
+        return clamped;
+    }
+    let main_idx = clamped.main_index();
+    let snapped: Vec<SelectionRange> = clamped
+        .ranges()
+        .iter()
+        .map(|r| {
+            SelectionRange::range(
+                doc.floor_char_boundary(r.anchor),
+                doc.floor_char_boundary(r.head),
+            )
+            .with_affinity(r.affinity)
+        })
+        .collect();
+    EditorSelection::create(snapped, main_idx)
 }
 
 impl EditorState {
@@ -39,16 +63,17 @@ impl EditorState {
         extensions: impl IntoExtension,
     ) -> Self {
         let doc = doc.into();
-        let selection = selection.clamp(doc.len_bytes());
+        let selection = clamp_selection_to_doc(selection, &doc);
         let config = Arc::new(Configuration::resolve(
             extensions.into_extension(),
             HashMap::new(),
         ));
 
         // 1. Evaluate static facets first so `StateField::create` can read static config.
-        let static_facets = Arc::new(config.evaluate_facets(&HashMap::new(), true));
+        let mut current_facets = Arc::new(config.evaluate_facets(&HashMap::new(), true));
 
-        // 2. Initialize StateFields in topological order.
+        // 2. Initialize StateFields in topological order, refreshing dynamic facets
+        // whenever a field that provides dynamic facet inputs finishes initializing.
         let mut field_map: HashMap<FieldId, Arc<dyn Any + Send + Sync>> =
             HashMap::with_capacity(config.fields.len());
 
@@ -57,15 +82,26 @@ impl EditorState {
                 doc: doc.clone(),
                 selection: selection.clone(),
                 fields: Arc::new(field_map.clone()),
-                facets: Arc::clone(&static_facets),
+                facets: Arc::clone(&current_facets),
                 config: Arc::clone(&config),
             };
             let value = (field_desc.create_fn)(&partial_state);
             field_map.insert(field_desc.field_id, value);
+            if config
+                .dynamic_provider_fields
+                .contains(&field_desc.field_id)
+            {
+                current_facets =
+                    Arc::new(config.evaluate_dynamic_facets(&current_facets, &field_map));
+            }
         }
 
-        // 3. Evaluate all facets (including dynamic StateField providers).
-        let final_facets = Arc::new(config.evaluate_facets(&field_map, false));
+        // 3. Ensure final facets reflect all initialized fields.
+        let final_facets = if config.dynamic_provider_fields.is_empty() {
+            current_facets
+        } else {
+            Arc::new(config.evaluate_dynamic_facets(&current_facets, &field_map))
+        };
 
         Self {
             doc,
@@ -209,17 +245,14 @@ impl EditorState {
             }
         }
 
-        // 2. Run TransactionExtender facets.
+        // 2. Run TransactionExtender facets sequentially so later extenders see
+        // the updated document, selection, and effects from earlier extenders.
         let extenders = self.facet::<TransactionExtender>();
         if !extenders.is_empty() {
-            let mut extra_specs = Vec::new();
             for extender in extenders.iter() {
                 if let Some(extra) = extender(&tr) {
-                    extra_specs.push(extra);
+                    self.merge_extension_spec(&mut tr, extra)?;
                 }
-            }
-            for extra in extra_specs {
-                self.merge_extension_spec(&mut tr, extra)?;
             }
         }
 
@@ -234,7 +267,7 @@ impl EditorState {
         let mut reconfigured = false;
 
         let mut new_root = self.config.root.clone();
-        let mut new_overrides = self.config.compartments.clone();
+        let mut new_overrides = self.config.overrides.clone();
 
         for eff in tr.effects.iter() {
             if let Some(reconf_all) = eff.downcast_ref::<ReconfigureAll>() {
@@ -250,36 +283,47 @@ impl EditorState {
         if reconfigured {
             next_config = Arc::new(Configuration::resolve(new_root, new_overrides));
             tr.reconfigured = true;
+            tr.next_config = Arc::clone(&next_config);
         }
 
         // 4. Update StateFields in topological order.
-        let static_facets_for_new_fields = if reconfigured {
-            Some(Arc::new(next_config.evaluate_facets(&HashMap::new(), true)))
-        } else {
-            None
-        };
+        let mut bootstrap_facets: Option<Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>> = None;
 
         for field_desc in &next_config.fields {
             let next_val = if let Some(prev_val) = self.fields.get(&field_desc.field_id) {
                 (field_desc.update_fn)(prev_val.as_ref(), &tr)
             } else {
                 // Brand-new field introduced by reconfiguration.
+                let base_facets = bootstrap_facets.get_or_insert_with(|| {
+                    Arc::new(next_config.evaluate_facets(&tr.partial_fields, false))
+                });
                 let bootstrap = Self {
                     doc: tr.new_doc.clone(),
                     selection: tr.new_selection.clone(),
                     fields: Arc::new(tr.partial_fields.clone()),
-                    facets: static_facets_for_new_fields
-                        .clone()
-                        .unwrap_or_else(|| Arc::clone(&self.facets)),
+                    facets: Arc::clone(base_facets),
                     config: Arc::clone(&next_config),
                 };
                 (field_desc.create_fn)(&bootstrap)
             };
             tr.partial_fields.insert(field_desc.field_id, next_val);
+            if bootstrap_facets.is_some()
+                && next_config
+                    .dynamic_provider_fields
+                    .contains(&field_desc.field_id)
+            {
+                bootstrap_facets = None;
+            }
         }
 
         // 5. Recompute facets & finalize resulting EditorState.
-        let next_facets = Arc::new(next_config.evaluate_facets(&tr.partial_fields, false));
+        let next_facets = if reconfigured {
+            Arc::new(next_config.evaluate_facets(&tr.partial_fields, false))
+        } else if next_config.dynamic_provider_fields.is_empty() {
+            Arc::clone(&self.facets)
+        } else {
+            Arc::new(next_config.evaluate_dynamic_facets(&self.facets, &tr.partial_fields))
+        };
         let next_fields = Arc::new(tr.partial_fields.clone());
 
         let new_state = Self {
@@ -315,11 +359,8 @@ impl EditorState {
 
         let new_doc = changes.apply(&self.doc)?;
         let new_selection = match spec.selection {
-            Some(sel) => sel.clamp(new_doc.len_bytes()),
-            None => self
-                .selection
-                .map(&changes.desc())
-                .clamp(new_doc.len_bytes()),
+            Some(sel) => clamp_selection_to_doc(sel, &new_doc),
+            None => clamp_selection_to_doc(self.selection.map(&changes.desc()), &new_doc),
         };
 
         let annotations = build_annotation_map(spec.annotations);
@@ -334,6 +375,7 @@ impl EditorState {
             reconfigured: false,
             scroll_into_view: spec.scroll_into_view,
             partial_fields: HashMap::new(),
+            next_config: Arc::clone(&self.config),
             new_state: None,
         })
     }
@@ -362,14 +404,14 @@ impl EditorState {
                 let desc = ecs.desc();
                 tr.changes = tr.changes.compose(&ecs)?;
                 tr.new_selection = match extra.selection {
-                    Some(sel) => sel.clamp(tr.new_doc.len_bytes()),
-                    None => tr.new_selection.map(&desc).clamp(tr.new_doc.len_bytes()),
+                    Some(sel) => clamp_selection_to_doc(sel, &tr.new_doc),
+                    None => clamp_selection_to_doc(tr.new_selection.map(&desc), &tr.new_doc),
                 };
             } else if let Some(sel) = extra.selection {
-                tr.new_selection = sel.clamp(tr.new_doc.len_bytes());
+                tr.new_selection = clamp_selection_to_doc(sel, &tr.new_doc);
             }
         } else if let Some(sel) = extra.selection {
-            tr.new_selection = sel.clamp(tr.new_doc.len_bytes());
+            tr.new_selection = clamp_selection_to_doc(sel, &tr.new_doc);
         }
 
         if !extra.effects.is_empty() {
@@ -401,6 +443,7 @@ impl EditorState {
             reconfigured: false,
             scroll_into_view: false,
             partial_fields: HashMap::new(),
+            next_config: Arc::clone(&self.config),
             new_state: Some(self.clone()),
         }
     }

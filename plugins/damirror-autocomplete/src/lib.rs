@@ -14,8 +14,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use damirror_state::{
-    EditorState, Extension, Facet, IntoExtension, Precedence, StateField, StateFieldExt, Text,
-    Transaction, TransactionSpec, UserEvent, facet_of,
+    Assoc, EditorState, Extension, Facet, IntoExtension, Precedence, ReadOnly, StateField,
+    StateFieldExt, Text, Transaction, TransactionSpec, UserEvent, facet_of,
 };
 use damirror_view::{EditorView, KeyBinding, ThemeFacet, TooltipFacet, TooltipSpec, keymap};
 use gpui::{
@@ -221,6 +221,19 @@ pub struct ActiveCompletion {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompletionState {
     pub active: Option<ActiveCompletion>,
+    /// Unfiltered option pool retained for pushed/async completions (`SetCompletions`)
+    /// so typing and backspacing re-filter cleanly without permanently dropping items.
+    pushed_options: Option<Vec<CompletionOption>>,
+}
+
+/// Effect pushing external / asynchronous completion results (e.g. from an LSP server
+/// responding off the UI thread).
+#[derive(Clone, Debug)]
+pub struct SetCompletions(pub CompletionResult);
+
+/// Builds a [`TransactionSpec`] pushing external / async completion results.
+pub fn set_completions_spec(result: CompletionResult) -> TransactionSpec {
+    TransactionSpec::new().effect(SetCompletions(result))
 }
 
 /// Effect triggering an explicit completion query at the current cursor.
@@ -248,6 +261,7 @@ impl StateField for CompletionField {
     fn update(&self, mut value: CompletionState, tr: &Transaction) -> CompletionState {
         if tr.effects_of::<CloseCompletion>().next().is_some() {
             value.active = None;
+            value.pushed_options = None;
             return value;
         }
 
@@ -273,6 +287,37 @@ impl StateField for CompletionField {
             return value;
         }
 
+        if let Some(SetCompletions(res)) = tr.effects_of::<SetCompletions>().next() {
+            let doc = tr.new_doc();
+            let len = doc.len_bytes();
+            let from = doc.floor_char_boundary(res.from.min(len));
+            let to = doc.floor_char_boundary(res.to.min(len)).max(from);
+            if res.options.is_empty() {
+                value.active = None;
+                value.pushed_options = None;
+            } else {
+                let mut options = res.options.clone();
+                options.sort_by(|a, b| b.boost.cmp(&a.boost).then_with(|| a.label.cmp(&b.label)));
+                let prev_label = value
+                    .active
+                    .as_ref()
+                    .and_then(|ac| ac.options.get(ac.selected))
+                    .map(|o| o.label.as_str());
+                let selected = prev_label
+                    .and_then(|lbl| options.iter().position(|o| o.label == lbl))
+                    .unwrap_or(0);
+                value.pushed_options = Some(options.clone());
+                value.active = Some(ActiveCompletion {
+                    from,
+                    to,
+                    options,
+                    selected,
+                    explicit: true,
+                });
+            }
+            return value;
+        }
+
         let explicit = tr.effects_of::<StartCompletion>().next().is_some();
         let user_edited =
             tr.doc_changed() && (tr.is_user_event("input") || tr.is_user_event("delete"));
@@ -281,11 +326,12 @@ impl StateField for CompletionField {
             let sel = tr.new_selection().main();
             if !sel.is_empty() {
                 value.active = None;
+                value.pushed_options = None;
                 return value;
             }
             let pos = sel.head;
             let start_state = tr.start_state();
-            let sources = start_state.facet::<CompletionSourceFacet>();
+            let sources = tr.facet::<CompletionSourceFacet>();
             let ctx = CompletionContext {
                 doc: tr.new_doc(),
                 state: start_state,
@@ -321,6 +367,7 @@ impl StateField for CompletionField {
                 let selected = prev_label
                     .and_then(|lbl| merged.iter().position(|o| o.label == lbl))
                     .unwrap_or(0);
+                value.pushed_options = None;
                 value.active = Some(ActiveCompletion {
                     from: best_from,
                     to: best_to,
@@ -328,8 +375,43 @@ impl StateField for CompletionField {
                     selected,
                     explicit,
                 });
+            } else if user_edited
+                && let Some(prev) = value.active.take()
+                && let Some(all_pushed) = value.pushed_options.take()
+            {
+                // Keep pushed async/LSP completions open and client-filtered while the
+                // user continues typing or backspacing within the completion prefix until
+                // the next `SetCompletions` response arrives.
+                let doc = tr.new_doc();
+                let desc = tr.changes().desc();
+                // Use `Assoc::Before` so inserting text right at an empty-prefix anchor
+                // (`foo.|` -> `foo.p|`) keeps `new_from` pinned before the typed prefix.
+                let new_from = doc.floor_char_boundary(desc.map_pos(prev.from, Assoc::Before));
+                if pos >= new_from && doc.line_of_byte(pos) == doc.line_of_byte(new_from) {
+                    let query = doc.slice_str(new_from..pos).to_lowercase();
+                    let prev_label = prev.options.get(prev.selected).map(|o| o.label.as_str());
+                    let filtered: Vec<CompletionOption> = all_pushed
+                        .iter()
+                        .filter(|o| query.is_empty() || o.label.to_lowercase().contains(&query))
+                        .cloned()
+                        .collect();
+                    if !filtered.is_empty() {
+                        let selected = prev_label
+                            .and_then(|lbl| filtered.iter().position(|o| o.label == lbl))
+                            .unwrap_or(0);
+                        value.pushed_options = Some(all_pushed);
+                        value.active = Some(ActiveCompletion {
+                            from: new_from,
+                            to: pos,
+                            options: filtered,
+                            selected,
+                            explicit: prev.explicit,
+                        });
+                    }
+                }
             } else {
                 value.active = None;
+                value.pushed_options = None;
             }
             return value;
         }
@@ -337,6 +419,7 @@ impl StateField for CompletionField {
         // If cursor moved away or doc changed non-interactively (e.g. undo/redo), close cleanly.
         if tr.doc_changed() || tr.selection_changed() {
             value.active = None;
+            value.pushed_options = None;
         }
 
         value
@@ -358,7 +441,7 @@ pub fn accept_completion_spec(
 
     let cursor_offset = opt
         .cursor_offset
-        .map(|o| o.min(opt.apply.len()))
+        .map(|o| opt.apply.floor_char_boundary(o.min(opt.apply.len())))
         .unwrap_or(opt.apply.len());
     let new_cursor = ac.from + cursor_offset;
 
@@ -410,6 +493,17 @@ pub fn autocomplete_keymap() -> Extension {
             }
         }),
         KeyBinding::new("Enter", |view, _, cx| {
+            if *view.state().facet::<ReadOnly>() {
+                let is_open = view
+                    .state()
+                    .try_field::<CompletionField>()
+                    .and_then(|c| c.active.as_ref())
+                    .is_some();
+                if is_open {
+                    let _ = view.dispatch(TransactionSpec::new().effect(CloseCompletion), cx);
+                }
+                return false;
+            }
             if let Some(spec) = accept_completion_spec(view.state(), None) {
                 let _ = view.dispatch(spec, cx);
                 true
@@ -418,6 +512,17 @@ pub fn autocomplete_keymap() -> Extension {
             }
         }),
         KeyBinding::new("Tab", |view, _, cx| {
+            if *view.state().facet::<ReadOnly>() {
+                let is_open = view
+                    .state()
+                    .try_field::<CompletionField>()
+                    .and_then(|c| c.active.as_ref())
+                    .is_some();
+                if is_open {
+                    let _ = view.dispatch(TransactionSpec::new().effect(CloseCompletion), cx);
+                }
+                return false;
+            }
             if let Some(spec) = accept_completion_spec(view.state(), None) {
                 let _ = view.dispatch(spec, cx);
                 true
@@ -722,5 +827,53 @@ mod tests {
             .unwrap()
             .into_state();
         assert!(state.field::<CompletionField>().active.is_none());
+    }
+
+    #[test]
+    fn pushed_async_completions_open_narrow_and_accept_cleanly() {
+        // No synchronous CompletionSource registered (pure LSP / async completion workflow).
+        let state = EditorState::create_with_selection(
+            "fn pr",
+            damirror_state::EditorSelection::cursor(5),
+            autocomplete(),
+        );
+
+        let state = state
+            .update(set_completions_spec(CompletionResult {
+                from: 3,
+                to: 5,
+                options: vec![
+                    CompletionOption::new("println!").with_boost(5),
+                    CompletionOption::new("print!"),
+                    CompletionOption::new("process"),
+                ],
+            }))
+            .unwrap()
+            .into_state();
+        let ac = state.field::<CompletionField>().active.as_ref().unwrap();
+        assert_eq!(ac.options.len(), 3);
+        assert_eq!(ac.options[0].label, "println!");
+
+        // While waiting for the next LSP response, typing `in` narrows client-side without closing!
+        let narrowed = state
+            .update(
+                TransactionSpec::new()
+                    .insert(5, "in")
+                    .cursor(7)
+                    .user_event(UserEvent::input_type()),
+            )
+            .unwrap()
+            .into_state();
+        let ac = narrowed.field::<CompletionField>().active.as_ref().unwrap();
+        assert_eq!(ac.from, 3);
+        assert_eq!(ac.to, 7);
+        assert_eq!(ac.options.len(), 2);
+
+        let accepted = narrowed
+            .update(accept_completion_spec(&narrowed, None).unwrap())
+            .unwrap()
+            .into_state();
+        assert_eq!(accepted.doc().to_string(), "fn println!");
+        assert!(accepted.field::<CompletionField>().active.is_none());
     }
 }

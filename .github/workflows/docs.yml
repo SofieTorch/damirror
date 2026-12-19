@@ -135,6 +135,7 @@ jobs:
           clean: true
           clean-exclude: |
             dev
+            coverage
             .nojekyll
           commit-message: "docs: deploy main (${{ github.sha }})"
 

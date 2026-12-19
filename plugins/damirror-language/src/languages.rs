@@ -16,6 +16,7 @@ impl SyntaxProvider for RustTokenizer {
         let len = bytes.len();
         let mut tokens = Vec::new();
         let mut i = 0;
+        let mut no_more_attr_close = false;
 
         while i < len {
             // Line comment `// ...`
@@ -48,14 +49,52 @@ impl SyntaxProvider for RustTokenizer {
                 continue;
             }
 
-            // Attributes `#[...]` / `#![...]`
-            if (src[i..].starts_with("#[") || src[i..].starts_with("#!["))
-                && let Some(rel) = src[i..].find(']')
-            {
+            // Attributes `#[...]` / `#![...]` (string- and bracket-depth-aware, strictly O(N))
+            if !no_more_attr_close && (src[i..].starts_with("#[") || src[i..].starts_with("#![")) {
                 let start = i;
-                i += rel + 1;
-                tokens.push(Token::new(start..i, HighlightTag::Meta));
-                continue;
+                let bracket_start = if bytes[i + 1] == b'!' { i + 2 } else { i + 1 };
+                let mut j = bracket_start + 1;
+                let mut depth = 1usize;
+                let mut in_str = false;
+                while j < len && depth > 0 {
+                    let b = bytes[j];
+                    if in_str {
+                        if b == b'\\' && j + 1 < len {
+                            j += 1;
+                            j += src[j..].chars().next().map_or(1, char::len_utf8);
+                            continue;
+                        }
+                        if b == b'"' {
+                            in_str = false;
+                        }
+                        j += src[j..].chars().next().map_or(1, char::len_utf8);
+                        continue;
+                    }
+                    match b {
+                        b'"' => {
+                            in_str = true;
+                            j += 1;
+                        }
+                        b'[' => {
+                            depth += 1;
+                            j += 1;
+                        }
+                        b']' => {
+                            depth -= 1;
+                            j += 1;
+                        }
+                        _ => {
+                            j += src[j..].chars().next().map_or(1, char::len_utf8);
+                        }
+                    }
+                }
+                if depth == 0 {
+                    i = j;
+                    tokens.push(Token::new(start..i, HighlightTag::Meta));
+                    continue;
+                } else {
+                    no_more_attr_close = true;
+                }
             }
 
             // Raw string `r#"..."#` or `r"..."`
@@ -99,18 +138,22 @@ impl SyntaxProvider for RustTokenizer {
                 continue;
             }
 
-            // Lifetime `'static` / `'a` vs char literal `'x'`
+            // Lifetime `'static` / `'a` vs char literal `'x'`, `'\''`, `'\u{1F600}'`
             if bytes[i] == b'\'' && i + 1 < len {
                 let start = i;
-                // Check char literal first: `'a'` or `'\n'`
-                if bytes[i + 1] == b'\\'
-                    && i + 3 < len
-                    && let Some(rel) = src[i + 2..].find('\'')
-                    && rel <= 6
-                {
-                    i = i + 2 + rel + 1;
-                    tokens.push(Token::new(start..i, HighlightTag::String));
-                    continue;
+                // Check escaped char literal first (bounded to max 12 bytes so never O(N^2)):
+                // handles `'\n'`, `'\''`, `'\x7f'`, `'\u{10FFFF}'`.
+                if bytes[i + 1] == b'\\' && i + 3 < len {
+                    let esc_char_len = src[i + 2..].chars().next().map_or(1, char::len_utf8);
+                    let search_from = i + 2 + esc_char_len;
+                    let search_end = src.floor_char_boundary((i + 14).min(len));
+                    if search_from < search_end
+                        && let Some(rel) = src[search_from..search_end].find('\'')
+                    {
+                        i = search_from + rel + 1;
+                        tokens.push(Token::new(start..i, HighlightTag::String));
+                        continue;
+                    }
                 }
                 let next_ch = src[i + 1..].chars().next();
                 if let Some(ch) = next_ch {
@@ -210,6 +253,7 @@ impl SyntaxProvider for TypstTokenizer {
         let len = bytes.len();
         let mut tokens = Vec::new();
         let mut i = 0;
+        let mut no_more_dollar = false;
 
         while i < len {
             let at_line_start = i == 0 || bytes[i - 1] == b'\n';
@@ -278,11 +322,15 @@ impl SyntaxProvider for TypstTokenizer {
             if bytes[i] == b'$' {
                 let start = i;
                 i += 1;
-                if let Some(rel) = src[i..].find('$') {
-                    i += rel + 1;
-                    tokens.push(Token::new(start..i, HighlightTag::Operator));
-                    continue;
+                if !no_more_dollar {
+                    if let Some(rel) = src[i..].find('$') {
+                        i += rel + 1;
+                        tokens.push(Token::new(start..i, HighlightTag::Operator));
+                    } else {
+                        no_more_dollar = true;
+                    }
                 }
+                continue;
             }
 
             // String `"..."`
@@ -343,29 +391,31 @@ impl SyntaxProvider for TypstTokenizer {
                 continue;
             }
 
-            // Label `<name>`
-            if bytes[i] == b'<'
-                && i + 1 < len
-                && bytes[i + 1].is_ascii_alphabetic()
-                && let Some(rel) = src[i + 1..].find('>')
-                && !src[i + 1..i + 1 + rel].contains(char::is_whitespace)
-            {
+            // Label `<name>` (stop immediately at whitespace or newline so never O(N^2))
+            if bytes[i] == b'<' && i + 1 < len && bytes[i + 1].is_ascii_alphabetic() {
                 let start = i;
-                i = i + 1 + rel + 1;
-                tokens.push(Token::new(start..i, HighlightTag::Meta));
-                continue;
+                let mut j = i + 1;
+                while j < len && bytes[j] != b'>' && !bytes[j].is_ascii_whitespace() {
+                    j += src[j..].chars().next().map_or(1, char::len_utf8);
+                }
+                if j < len && bytes[j] == b'>' {
+                    i = j + 1;
+                    tokens.push(Token::new(start..i, HighlightTag::Meta));
+                    continue;
+                }
             }
 
-            // Strong `*bold*`
-            if bytes[i] == b'*'
-                && let Some(rel) = src[i + 1..].find('*')
-                && rel > 0
-                && !src[i + 1..i + 1 + rel].contains('\n')
-            {
-                let start = i;
-                i = i + 1 + rel + 1;
-                tokens.push(Token::new(start..i, HighlightTag::Strong));
-                continue;
+            // Strong `*bold*` (bounded to current line so never O(N^2))
+            if bytes[i] == b'*' {
+                let line_end = src[i + 1..].find('\n').map_or(len, |rel| i + 1 + rel);
+                if let Some(rel) = src[i + 1..line_end].find('*')
+                    && rel > 0
+                {
+                    let start = i;
+                    i = i + 1 + rel + 1;
+                    tokens.push(Token::new(start..i, HighlightTag::Strong));
+                    continue;
+                }
             }
 
             // Number with optional Typst unit (`12pt`, `1.5em`, `50%`)

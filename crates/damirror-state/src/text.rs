@@ -4,6 +4,14 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TEXT_VERSION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_text_version_id() -> u64 {
+    NEXT_TEXT_VERSION_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 use ropey::Rope;
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
@@ -51,22 +59,53 @@ impl LineInfo {
 ///
 /// All positions in `damirror-state` are **UTF-8 byte offsets** unless explicitly
 /// documented as char or UTF-16 offsets.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Text {
     rope: Rope,
+    version_id: u64,
 }
+
+impl Default for Text {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for Text {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.version_id == other.version_id || self.rope == other.rope
+    }
+}
+
+impl Eq for Text {}
 
 impl Text {
     /// Creates an empty document.
     #[inline]
     pub fn new() -> Self {
-        Self { rope: Rope::new() }
+        Self {
+            rope: Rope::new(),
+            version_id: next_text_version_id(),
+        }
     }
 
     /// Creates a document from a [`Rope`].
     #[inline]
     pub fn from_rope(rope: Rope) -> Self {
-        Self { rope }
+        Self {
+            rope,
+            version_id: next_text_version_id(),
+        }
+    }
+
+    /// Returns a unique version identifier shared by all clones of this immutable `Text`
+    /// snapshot, changing whenever a new document is created or edited.
+    ///
+    /// Useful for `O(1)` per-document caching in fold services, linters, and view plugins.
+    #[inline]
+    pub fn version_id(&self) -> u64 {
+        self.version_id
     }
 
     /// Returns a reference to the underlying [`Rope`].
@@ -149,13 +188,32 @@ impl Text {
         let to_with_newline = from + raw_len;
 
         let mut content_len = raw_len;
-        if content_len > 0 && line_slice.byte(content_len - 1) == b'\n' {
-            content_len -= 1;
-            if content_len > 0 && line_slice.byte(content_len - 1) == b'\r' {
-                content_len -= 1;
+        if content_len > 0 {
+            let last = line_slice.byte(content_len - 1);
+            match last {
+                b'\n' => {
+                    content_len -= 1;
+                    if content_len > 0 && line_slice.byte(content_len - 1) == b'\r' {
+                        content_len -= 1;
+                    }
+                }
+                b'\r' | 0x0B | 0x0C => {
+                    content_len -= 1;
+                }
+                0x85 if content_len >= 2 && line_slice.byte(content_len - 2) == 0xC2 => {
+                    // U+0085 NEXT LINE (NEL)
+                    content_len -= 2;
+                }
+                0xA8 | 0xA9
+                    if content_len >= 3
+                        && line_slice.byte(content_len - 2) == 0x80
+                        && line_slice.byte(content_len - 3) == 0xE2 =>
+                {
+                    // U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR
+                    content_len -= 3;
+                }
+                _ => {}
             }
-        } else if content_len > 0 && line_slice.byte(content_len - 1) == b'\r' {
-            content_len -= 1;
         }
 
         LineInfo {
@@ -295,6 +353,7 @@ impl From<&str> for Text {
     fn from(s: &str) -> Self {
         Self {
             rope: Rope::from_str(s),
+            version_id: next_text_version_id(),
         }
     }
 }
@@ -304,6 +363,7 @@ impl From<String> for Text {
     fn from(s: String) -> Self {
         Self {
             rope: Rope::from_str(&s),
+            version_id: next_text_version_id(),
         }
     }
 }
@@ -311,7 +371,7 @@ impl From<String> for Text {
 impl From<Rope> for Text {
     #[inline]
     fn from(rope: Rope) -> Self {
-        Self { rope }
+        Self::from_rope(rope)
     }
 }
 

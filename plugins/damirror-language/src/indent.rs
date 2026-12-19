@@ -1,34 +1,71 @@
-//! Pluggable indentation oracle (`IndentService`, `IndentServiceFacet`, [`indent_service`],
-//! [`indent_service_fn`], [`get_indentation`], [`indent_line_spec`]) and smart
-//! auto-indentation on input ([`auto_indent`]) — mirroring CodeMirror 6's `indentService`
-//! and `indentOnInput`.
+//! Pluggable indentation oracle (`IndentContext`, `IndentService`, `IndentServiceFacet`,
+//! [`indent_service`], [`indent_service_fn`], [`get_indentation`], [`indent_line_spec`])
+//! and smart auto-indentation on input ([`auto_indent`]).
 
 use std::sync::Arc;
 
 use damirror_state::{
-    ChangeSpec, EditorState, Extension, Facet, TabSize, TransactionSpec, facet_of,
+    ChangeSpec, EditorState, Extension, Facet, TabSize, Text, TransactionSpec, facet_of,
     transaction_extender,
 };
 
-use crate::tree::syntax_tree;
+use crate::tree::{SyntaxTree, syntax_tree};
 
-/// Language-specific indentation oracle (CodeMirror 6 `indentService` counterpart).
+/// Context passed to [`IndentService::line_indent`].
 ///
-/// Given the current [`EditorState`] and the UTF-8 byte offset `line_start` of a line,
-/// returns the desired indentation width in spaces (`Some(spaces)`), or `None` to fall
-/// through to lower-precedence services or [`DefaultIndentService`].
+/// Always carries the up-to-date document (`doc`) and the exact UTF-8 byte offset
+/// `line_start` of the line being indented — including the newly created line on
+/// `Enter` inside [`auto_indent`].
+pub struct IndentContext<'a> {
+    /// Document being indented (post-edit `tr.new_doc()` during `auto_indent`, or
+    /// `state.doc()` during `get_indentation`).
+    pub doc: &'a Text,
+    /// Editor state snapshot for querying facets and fields.
+    pub state: &'a EditorState,
+    /// UTF-8 byte offset at column 0 of the line being indented.
+    pub line_start: usize,
+    /// 0-based line index of the line being indented.
+    pub line_index: usize,
+    /// Active [`TabSize`] in spaces.
+    pub tab_size: usize,
+}
+
+impl<'a> IndentContext<'a> {
+    /// Text of the line being indented (without trailing newline).
+    pub fn line_text(&self) -> std::borrow::Cow<'_, str> {
+        self.doc.line_text(self.line_index)
+    }
+
+    /// Text of the preceding line, if `self.line_index > 0`.
+    pub fn prev_line_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.line_index
+            .checked_sub(1)
+            .map(|idx| self.doc.line_text(idx))
+    }
+
+    /// Active [`SyntaxTree`] from `self.state`, if a language extension is installed.
+    pub fn syntax_tree(&self) -> Option<&'a SyntaxTree> {
+        syntax_tree(self.state)
+    }
+}
+
+/// Language-specific indentation oracle.
+///
+/// Given an [`IndentContext`] pointing at the start of the target line, returns the
+/// desired indentation width in spaces (`Some(spaces)`), or `None` to fall through to
+/// lower-precedence services or [`DefaultIndentService`].
 pub trait IndentService: Send + Sync + 'static {
-    fn line_indent(&self, state: &EditorState, line_start: usize) -> Option<usize>;
+    fn line_indent(&self, ctx: &IndentContext<'_>) -> Option<usize>;
 }
 
 struct FnIndentService<F>(F);
 
 impl<F> IndentService for FnIndentService<F>
 where
-    F: Fn(&EditorState, usize) -> Option<usize> + Send + Sync + 'static,
+    F: Fn(&IndentContext<'_>) -> Option<usize> + Send + Sync + 'static,
 {
-    fn line_indent(&self, state: &EditorState, line_start: usize) -> Option<usize> {
-        (self.0)(state, line_start)
+    fn line_indent(&self, ctx: &IndentContext<'_>) -> Option<usize> {
+        (self.0)(ctx)
     }
 }
 
@@ -51,7 +88,7 @@ pub fn indent_service(service: impl IndentService) -> Extension {
 
 /// Convenience wrapper for closure-based [`IndentService`]s.
 pub fn indent_service_fn(
-    f: impl Fn(&EditorState, usize) -> Option<usize> + Send + Sync + 'static,
+    f: impl Fn(&IndentContext<'_>) -> Option<usize> + Send + Sync + 'static,
 ) -> Extension {
     indent_service(FnIndentService(f))
 }
@@ -62,20 +99,19 @@ pub fn indent_service_fn(
 pub struct DefaultIndentService;
 
 impl IndentService for DefaultIndentService {
-    fn line_indent(&self, state: &EditorState, line_start: usize) -> Option<usize> {
-        let doc = state.doc();
-        let tab = *state.facet::<TabSize>();
-        let line_idx = doc.line_of_byte(line_start.min(doc.len_bytes()));
-        let line_info = doc.line_info(line_idx);
-        let line_text = doc.line_text(line_idx);
+    fn line_indent(&self, ctx: &IndentContext<'_>) -> Option<usize> {
+        let tab = ctx.tab_size;
+        let line_text = ctx.line_text();
         let trimmed = line_text.trim_start();
         let starts_with_closer =
             trimmed.starts_with('}') || trimmed.starts_with(')') || trimmed.starts_with(']');
 
-        // 1. If a structured SyntaxTree is active, derive indentation directly from enclosing
-        //    delimiter/block nodes!
-        if let Some(tree) = syntax_tree(state) {
-            let probe = line_info.from;
+        // 1. If a structured SyntaxTree is active and aligned with `ctx.doc`, derive
+        //    indentation directly from enclosing delimiter/block nodes.
+        if ctx.doc.len_bytes() == ctx.state.doc().len_bytes()
+            && let Some(tree) = ctx.syntax_tree()
+        {
+            let probe = ctx.line_start;
             let mut depth = 0usize;
             for node in tree.ancestors(probe) {
                 let is_block = matches!(
@@ -92,11 +128,10 @@ impl IndentService for DefaultIndentService {
             return Some(depth * tab);
         }
 
-        // 2. Fallback heuristic when no SyntaxTree is installed.
-        if line_idx == 0 {
+        // 2. Fallback heuristic using the preceding line in `ctx.doc`.
+        let Some(prev_text) = ctx.prev_line_text() else {
             return Some(0);
-        }
-        let prev_text = doc.line_text(line_idx - 1);
+        };
         let base: usize = prev_text
             .bytes()
             .take_while(|&b| b == b' ' || b == b'\t')
@@ -120,16 +155,21 @@ impl IndentService for DefaultIndentService {
 /// offset `pos`, querying registered [`IndentServiceFacet`] providers first and falling
 /// back to [`DefaultIndentService`].
 pub fn get_indentation(state: &EditorState, pos: usize) -> Option<usize> {
-    let line_start = state
-        .doc()
-        .line_info_at(pos.min(state.doc().len_bytes()))
-        .from;
+    let doc = state.doc();
+    let info = doc.line_info_at(pos.min(doc.len_bytes()));
+    let ctx = IndentContext {
+        doc,
+        state,
+        line_start: info.from,
+        line_index: info.index,
+        tab_size: *state.facet::<TabSize>(),
+    };
     for svc in state.facet::<IndentServiceFacet>().iter() {
-        if let Some(cols) = svc.line_indent(state, line_start) {
+        if let Some(cols) = svc.line_indent(&ctx) {
             return Some(cols);
         }
     }
-    DefaultIndentService.line_indent(state, line_start)
+    DefaultIndentService.line_indent(&ctx)
 }
 
 /// Produces a [`TransactionSpec`] re-indenting `line_idx` to the column computed by
@@ -161,9 +201,9 @@ pub fn indent_line_spec(state: &EditorState, line_idx: usize) -> Option<Transact
 }
 
 /// Automatically maintains line indentation on `Enter`, consults custom [`IndentServiceFacet`]
-/// providers when registered, increases indent after `{`, `(`, `[`, splits empty delimiter
-/// pairs (`{|}` → indented middle line + aligned closing line), and dedents closing `}`, `)`,
-/// `]` typed on an indented whitespace-only line.
+/// providers with the new post-`Enter` document and line start, increases indent after `{`,
+/// `(`, `[`, splits empty delimiter pairs (`{|}` → indented middle line + aligned closing
+/// line), and dedents closing `}`, `)`, `]` typed on an indented whitespace-only line.
 pub fn auto_indent() -> Extension {
     transaction_extender(|tr| {
         if !tr.doc_changed() || !tr.is_user_event("input.type") {
@@ -192,8 +232,8 @@ pub fn auto_indent() -> Extension {
         let tab = *tr.start_state().facet::<TabSize>();
         let custom_services = tr.start_state().facet::<IndentServiceFacet>();
 
-        // Case 1: Enter (`"\n"`) -> consult custom IndentService, preserve indent, indent after
-        // openers, and split `{|}`.
+        // Case 1: Enter (`"\n"`) -> consult custom IndentService on the NEW line in `tr.new_doc()`,
+        // preserve indent, indent after openers, and split `{|}`.
         if inserted == "\n" {
             let prev_line_idx = doc.line_of_byte(from_b);
             let prev_text = doc.line_text(prev_line_idx);
@@ -219,9 +259,14 @@ pub fn auto_indent() -> Extension {
             );
 
             let custom_cols = if !custom_services.is_empty() {
-                custom_services
-                    .iter()
-                    .find_map(|svc| svc.line_indent(tr.start_state(), from_b))
+                let ctx = IndentContext {
+                    doc,
+                    state: tr.start_state(),
+                    line_start: cur_info.from,
+                    line_index: cur_line_idx,
+                    tab_size: tab,
+                };
+                custom_services.iter().find_map(|svc| svc.line_indent(&ctx))
             } else {
                 None
             };
@@ -260,7 +305,7 @@ pub fn auto_indent() -> Extension {
             return None;
         }
 
-        // Case 2: Typing `}`, `)`, or `]` on an otherwise whitespace-only indented line -> dedent by 1 tab stop.
+        // Case 2: Typing `}`, `)`, or `]` on an otherwise whitespace-only indented line.
         if matches!(inserted.as_str(), "}" | ")" | "]") {
             let line_idx = doc.line_of_byte(from_b);
             let info = doc.line_info(line_idx);
@@ -273,6 +318,30 @@ pub fn auto_indent() -> Extension {
             if !before.bytes().all(|b| b == b' ' || b == b'\t') {
                 return None;
             }
+
+            if !custom_services.is_empty() {
+                let ctx = IndentContext {
+                    doc,
+                    state: tr.start_state(),
+                    line_start: info.from,
+                    line_index: line_idx,
+                    tab_size: tab,
+                };
+                if let Some(desired) = custom_services.iter().find_map(|svc| svc.line_indent(&ctx))
+                {
+                    let replacement = " ".repeat(desired);
+                    if before != replacement {
+                        let next_cursor = info.from + replacement.len() + (to_b - from_b);
+                        return Some(
+                            TransactionSpec::new()
+                                .replace(info.from..from_b, replacement)
+                                .cursor(next_cursor),
+                        );
+                    }
+                    return None;
+                }
+            }
+
             let remove_len = if before.ends_with('\t') {
                 1
             } else {

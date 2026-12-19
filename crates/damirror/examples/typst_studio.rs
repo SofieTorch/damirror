@@ -1,4 +1,4 @@
-//! Phase 4 Showcase: Obsidian-like Typst Studio + Interactive Flashcards
+//! Showcase: Obsidian-like Typst Studio + Interactive Flashcards
 //!
 //! Built **100% through `damirror`'s public plugin API** (zero core editor hacks):
 //! - **Live Preview (`ViewPlugin`):** Hides `= `, `== `, `*`, `` ` ``, `^`, `++` when cursor
@@ -15,6 +15,11 @@
 //! - **Docked Panel (`PanelFacet`):** Live flashcard & task counter bar at the bottom of the editor.
 //! - **Floating Slash-Command Tooltip (`TooltipFacet`):** Type `/` on a blank line to open
 //!   an anchored popup inserting a Flashcard, Task, or Rust Code Block!
+//!
+//! Native window chrome, card layouts, and palettes live separately in `examples/ui/mod.rs`.
+
+#[path = "ui/mod.rs"]
+mod ui;
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -23,20 +28,18 @@ use std::sync::Arc;
 
 use damirror::{
     Compartment, CompletionKind, CompletionOption, CompletionResult, Decoration, Editor,
-    EditorEvent, EditorState, EditorTheme, EditorView, Extension, LineStyle, MarkStyle, Panel,
-    PanelPosition, Precedence, RangeEntry, RangeSet, StateField, StateFieldExt, Text, ThemeFacet,
-    ThemeOverride, Transaction, TransactionSpec, UserEvent, ViewPlugin, Viewport, Widget,
-    autocomplete_ext, basic_setup, completion_source_fn, panel, search_ext, theme_override,
-    view_plugin,
+    EditorEvent, EditorState, EditorView, Extension, LineStyle, MarkStyle, Panel, PanelPosition,
+    Precedence, RangeEntry, RangeSet, StateField, StateFieldExt, Text, ThemeFacet, ThemeOverride,
+    Transaction, TransactionSpec, UserEvent, ViewPlugin, Viewport, Widget, autocomplete_ext,
+    basic_setup, completion_source_fn, panel, search_ext, theme_override, view_plugin,
 };
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, Styled, Window, WindowBounds,
-    WindowOptions, div, px, rgb, rgba, size,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Pixels,
+    Render, Styled, Window, div, px,
 };
 
 // ---------------------------------------------------------------------------
-// 1. Flashcard & Document Analysis StateField (pure state + StateEffect!)
+// 1. Flashcard & Document Analysis StateField (pure state + StateEffect)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
@@ -184,7 +187,7 @@ fn extract_named_string(src: &str, key: &str) -> Option<String> {
 // 2. Interactive GPUI Widgets (`Widget` -> `AnyElement`)
 // ---------------------------------------------------------------------------
 
-/// Interactive inline checkbox widget replacing `- [ ]` / `- [x]` in tasks!
+/// Interactive inline checkbox widget replacing `- [ ]` / `- [x]` in tasks.
 struct CheckboxWidget {
     checked: bool,
     doc_range: Range<usize>,
@@ -207,52 +210,23 @@ impl Widget for CheckboxWidget {
         let range = self.doc_range.clone();
         let editor = view.clone();
 
-        let (bg, border, fg, label) = if checked {
-            if self.is_dark {
-                (rgb(0xa6e3a1), rgb(0xa6e3a1), rgb(0x1e1e2e), "✓")
-            } else {
-                (rgb(0x1a7f37), rgb(0x1a7f37), rgb(0xffffff), "✓")
-            }
-        } else if self.is_dark {
-            (rgb(0x313244), rgb(0x6c7086), rgb(0xcdd6f4), " ")
-        } else {
-            (rgb(0xffffff), rgb(0x8c959f), rgb(0x24292f), " ")
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(18.0))
-            .h(px(18.0))
-            .mr(px(6.0))
-            .rounded(px(4.0))
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .text_size(px(12.0))
-            .font_weight(FontWeight::BOLD)
-            .text_color(fg)
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                cx.stop_propagation();
-                let replacement = if checked { "- [ ]" } else { "- [x]" };
-                let r = range.clone();
-                editor.update(cx, |v, cx| {
-                    let _ = v.dispatch(
-                        TransactionSpec::new()
-                            .replace(r, replacement)
-                            .user_event(UserEvent::input_type()),
-                        cx,
-                    );
-                });
-            })
-            .child(label)
-            .into_any_element()
+        ui::checkbox_widget_view(checked, self.is_dark, move |_, _window, cx| {
+            cx.stop_propagation();
+            let replacement = if checked { "- [ ]" } else { "- [x]" };
+            let r = range.clone();
+            editor.update(cx, |v, cx| {
+                let _ = v.dispatch(
+                    TransactionSpec::new()
+                        .replace(r, replacement)
+                        .user_event(UserEvent::input_type()),
+                    cx,
+                );
+            });
+        })
     }
 }
 
-/// Interactive block Flashcard widget replacing `#flashcard(...)` when unfocused!
+/// Interactive block Flashcard widget replacing `#flashcard(...)` when unfocused.
 struct FlashcardBlockWidget {
     card: ParsedFlashcard,
     flipped: bool,
@@ -261,11 +235,11 @@ struct FlashcardBlockWidget {
 
 impl Widget for FlashcardBlockWidget {
     fn eq_key(&self) -> u64 {
-        self.card.id ^ ((self.flipped as u64) << 63)
+        self.card.id ^ ((self.flipped as u64) << 63) ^ ((self.is_dark as u64) << 62)
     }
 
     fn estimated_height(&self) -> Option<Pixels> {
-        Some(if self.flipped { px(142.0) } else { px(96.0) })
+        Some(if self.flipped { px(146.0) } else { px(96.0) })
     }
 
     fn to_element(
@@ -277,137 +251,37 @@ impl Widget for FlashcardBlockWidget {
     ) -> AnyElement {
         let card_id = self.card.id;
         let edit_pos = self.card.doc_range.start;
-        let flipped = self.flipped;
         let editor_for_flip = view.clone();
         let editor_for_edit = view.clone();
 
-        let (card_bg, card_border, q_color, a_bg, a_color, btn_bg, btn_fg) = if self.is_dark {
-            (
-                rgb(0x24273a),
-                rgb(0x494d64),
-                rgb(0xcad3f5),
-                rgb(0x1e2030),
-                rgb(0xa6da95),
-                rgb(0x363a4f),
-                rgb(0xcad3f5),
-            )
-        } else {
-            (
-                rgb(0xffffff),
-                rgb(0xd0d7de),
-                rgb(0x1f2328),
-                rgb(0xf6f8fa),
-                rgb(0x1a7f37),
-                rgb(0xebf0f4),
-                rgb(0x24292f),
-            )
-        };
-
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .my(px(6.0))
-            .p(px(14.0))
-            .gap(px(8.0))
-            .rounded(px(10.0))
-            .bg(card_bg)
-            .border_1()
-            .border_color(card_border)
-            .child(
-                // Header row: badge + action buttons
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(0xcba6f733))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xcba6f7))
-                            .child("FLASHCARD"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(btn_bg)
-                                    .text_size(px(12.0))
-                                    .text_color(btn_fg)
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                                        cx.stop_propagation();
-                                        editor_for_flip.update(cx, |v, cx| {
-                                            let _ = v.dispatch(
-                                                TransactionSpec::new()
-                                                    .effect(ToggleFlashcardFlip(card_id)),
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .child(if flipped { "Hide Answer" } else { "Flip Card" }),
-                            )
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(card_border)
-                                    .text_size(px(12.0))
-                                    .text_color(btn_fg)
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let fh = editor_for_edit.read(cx).focus_handle().clone();
-                                        window.focus(&fh, cx);
-                                        editor_for_edit.update(cx, |v, cx| {
-                                            let _ = v.dispatch(
-                                                TransactionSpec::new()
-                                                    .cursor(edit_pos)
-                                                    .scroll_into_view(true),
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .child("Edit Source"),
-                            ),
-                    ),
-            )
-            // Question body
-            .child(
-                div()
-                    .text_size(px(16.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(q_color)
-                    .child(self.card.question.clone()),
-            );
-
-        if flipped {
-            card = card.child(
-                div()
-                    .p(px(10.0))
-                    .rounded(px(6.0))
-                    .bg(a_bg)
-                    .border_l_2()
-                    .border_color(rgb(0xa6e3a1))
-                    .text_size(px(14.0))
-                    .text_color(a_color)
-                    .child(self.card.answer.clone()),
-            );
-        }
-
-        card.into_any_element()
+        ui::flashcard_widget_view(
+            self.card.question.clone(),
+            self.card.answer.clone(),
+            self.flipped,
+            self.is_dark,
+            move |_, _window, cx| {
+                cx.stop_propagation();
+                editor_for_flip.update(cx, |v, cx| {
+                    let _ = v.dispatch(
+                        TransactionSpec::new().effect(ToggleFlashcardFlip(card_id)),
+                        cx,
+                    );
+                });
+            },
+            move |_, window, cx| {
+                cx.stop_propagation();
+                let fh = editor_for_edit.read(cx).focus_handle().clone();
+                window.focus(&fh, cx);
+                editor_for_edit.update(cx, |v, cx| {
+                    let _ = v.dispatch(
+                        TransactionSpec::new()
+                            .cursor(edit_pos)
+                            .scroll_into_view(true),
+                        cx,
+                    );
+                });
+            },
+        )
     }
 }
 
@@ -429,11 +303,12 @@ impl ViewPlugin for TypstLivePreviewPlugin {
         let cursor_line = doc.line_of_byte(cursor.head);
         let theme = state.facet::<ThemeFacet>();
         let is_dark = theme.background.l < 0.5;
+        let colors = ui::DocumentColors::for_mode(is_dark);
         let study = state.try_field::<StudyDocField>();
 
         let mut entries: Vec<RangeEntry<Decoration>> = Vec::new();
 
-        // 1. Replace unfocused `#flashcard(...)` blocks with interactive GPUI Flashcard cards!
+        // 1. Replace unfocused `#flashcard(...)` blocks with interactive GPUI Flashcard cards.
         let mut replaced_lines = HashSet::new();
         if let Some(study) = study {
             for fc in &study.flashcards {
@@ -453,7 +328,6 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                         Decoration::replace_block(Some(widget)),
                     ));
                 } else {
-                    // When editing the raw `#flashcard(...)` source, give it a subtle highlight!
                     for l in fc.start_line..=fc.end_line {
                         let li = doc.line_info(l);
                         entries.push(RangeEntry::point(
@@ -463,8 +337,8 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                                 font_family: Some("Menlo".into()),
                                 font_size: Some(px(14.0)),
                                 line_height: Some(px(22.0)),
-                                background_color: Some(rgba(0xcba6f718).into()),
-                                border_left: Some((px(3.0), rgb(0xcba6f7).into())),
+                                background_color: Some(colors.flashcard_source_bg),
+                                border_left: Some((px(3.0), colors.flashcard_source_border)),
                                 ..Default::default()
                             }),
                         ));
@@ -486,11 +360,6 @@ impl ViewPlugin for TypstLivePreviewPlugin {
             let trimmed = text.trim();
 
             if trimmed.starts_with("```") {
-                let (fence_fg, code_bg) = if is_dark {
-                    (rgb(0x6c7086).into(), rgba(0x11111b88).into())
-                } else {
-                    (rgb(0x6e7781).into(), rgba(0xeff1f5ff).into())
-                };
                 entries.push(RangeEntry::point(
                     info.from,
                     5,
@@ -498,8 +367,8 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                         font_family: Some("Menlo".into()),
                         font_size: Some(px(13.0)),
                         line_height: Some(px(21.0)),
-                        color: Some(fence_fg),
-                        background_color: Some(code_bg),
+                        color: Some(colors.code_fence_fg),
+                        background_color: Some(colors.code_block_bg),
                         ..Default::default()
                     }),
                 ));
@@ -508,11 +377,6 @@ impl ViewPlugin for TypstLivePreviewPlugin {
             }
 
             if in_rust_code {
-                let code_bg = if is_dark {
-                    rgba(0x11111b66).into()
-                } else {
-                    rgba(0xf6f8faff).into()
-                };
                 entries.push(RangeEntry::point(
                     info.from,
                     5,
@@ -520,31 +384,26 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                         font_family: Some("Menlo".into()),
                         font_size: Some(px(14.0)),
                         line_height: Some(px(22.0)),
-                        background_color: Some(code_bg),
+                        background_color: Some(colors.code_block_bg),
                         ..Default::default()
                     }),
                 ));
-                highlight_rust_line(info.from, &text, is_dark, &mut entries);
+                highlight_rust_line(info.from, &text, colors, &mut entries);
                 continue;
             }
 
             let cursor_on_line = cursor_line == line_idx;
 
-            // Typst headings: hide `= ` / `== ` when cursor is on another line!
+            // Typst headings: hide `= ` / `== ` when cursor is on another line.
             if text.starts_with("= ") {
-                let h1_color = if is_dark {
-                    rgb(0x89b4fa).into()
-                } else {
-                    rgb(0x0969da).into()
-                };
                 entries.push(RangeEntry::point(
                     info.from,
                     0,
                     Decoration::Line(LineStyle {
-                        font_size: Some(px(28.0)),
-                        line_height: Some(px(38.0)),
+                        font_size: Some(px(27.0)),
+                        line_height: Some(px(37.0)),
                         font_weight: Some(FontWeight::BOLD),
-                        color: Some(h1_color),
+                        color: Some(colors.h1),
                         padding_top: px(10.0),
                         padding_bottom: px(4.0),
                         ..Default::default()
@@ -558,19 +417,14 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                     ));
                 }
             } else if text.starts_with("== ") {
-                let h2_color = if is_dark {
-                    rgb(0xa6e3a1).into()
-                } else {
-                    rgb(0x1a7f37).into()
-                };
                 entries.push(RangeEntry::point(
                     info.from,
                     0,
                     Decoration::Line(LineStyle {
-                        font_size: Some(px(21.0)),
-                        line_height: Some(px(30.0)),
+                        font_size: Some(px(20.0)),
+                        line_height: Some(px(29.0)),
                         font_weight: Some(FontWeight::SEMIBOLD),
-                        color: Some(h2_color),
+                        color: Some(colors.h2),
                         padding_top: px(8.0),
                         padding_bottom: px(2.0),
                         ..Default::default()
@@ -584,17 +438,12 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                     ));
                 }
             } else if text.starts_with("> ") {
-                let quote_fg = if is_dark {
-                    rgb(0xa6adc8).into()
-                } else {
-                    rgb(0x57606a).into()
-                };
                 entries.push(RangeEntry::point(
                     info.from,
                     0,
                     Decoration::Line(LineStyle {
-                        color: Some(quote_fg),
-                        border_left: Some((px(3.0), rgb(0xcba6f7).into())),
+                        color: Some(colors.quote_fg),
+                        border_left: Some((px(3.0), colors.quote_border)),
                         padding_top: px(2.0),
                         padding_bottom: px(2.0),
                         ..Default::default()
@@ -614,7 +463,6 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                 let checked = &text[box_idx..box_idx + 5] == "- [x]";
                 let abs_start = info.from + box_idx;
                 let abs_end = abs_start + 5;
-                // Keep checkbox clickable unless cursor is actively inside `- [ ]`
                 let cursor_inside_box = cursor.from() > abs_start && cursor.to() < abs_end;
                 if !cursor_inside_box {
                     let cb = Arc::new(CheckboxWidget {
@@ -633,18 +481,13 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                         abs_end
                     };
                     if checked && strike_start < info.to {
-                        let done_color = if is_dark {
-                            rgb(0x6c7086).into()
-                        } else {
-                            rgb(0x8c959f).into()
-                        };
                         entries.push(RangeEntry::new(
                             strike_start,
                             info.to,
-                            Decoration::Mark(MarkStyle::color(done_color).with_strikethrough(
+                            Decoration::Mark(MarkStyle::color(colors.done_fg).with_strikethrough(
                                 gpui::StrikethroughStyle {
                                     thickness: px(1.0),
-                                    color: Some(done_color),
+                                    color: Some(colors.done_fg),
                                 },
                             )),
                         ));
@@ -652,8 +495,8 @@ impl ViewPlugin for TypstLivePreviewPlugin {
                 }
             }
 
-            // Inline spans: `code`, *bold*, ^small^ (11px), ++big++ (24px -> LaidOutLine::Rich!)
-            add_inline_spans(info.from, &text, cursor.as_range(), is_dark, &mut entries);
+            // Inline spans: `code`, *bold*, ^small^ (11px), ++big++ (24px -> LaidOutLine::Rich)
+            add_inline_spans(info.from, &text, cursor.as_range(), colors, &mut entries);
         }
 
         Some(RangeSet::of(entries))
@@ -664,28 +507,13 @@ fn add_inline_spans(
     line_from: usize,
     text: &str,
     cursor_range: Range<usize>,
-    is_dark: bool,
+    colors: ui::DocumentColors,
     entries: &mut Vec<RangeEntry<Decoration>>,
 ) {
-    let (big_fg, small_fg, code_fg, code_bg) = if is_dark {
-        (
-            rgb(0xf38ba8).into(),
-            rgb(0x94e2d5).into(),
-            rgb(0xf9e2af).into(),
-            rgba(0x45475a88).into(),
-        )
-    } else {
-        (
-            rgb(0xcf222e).into(),
-            rgb(0x0a7f74).into(),
-            rgb(0x953800).into(),
-            rgba(0xafb8c133).into(),
-        )
-    };
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        // ++big++ -> 24px mixed inline font size!
+        // ++big++ -> 24px mixed inline font size
         if text[i..].starts_with("++")
             && let Some(rel_end) = text[i + 2..].find("++")
             && rel_end > 0
@@ -699,7 +527,7 @@ fn add_inline_spans(
                 content_start,
                 content_end,
                 Decoration::Mark(
-                    MarkStyle::color(big_fg)
+                    MarkStyle::color(colors.big_fg)
                         .with_weight(FontWeight::BOLD)
                         .with_font_size(px(24.0)),
                 ),
@@ -720,7 +548,7 @@ fn add_inline_spans(
             continue;
         }
 
-        // ^small^ -> 11px mixed inline font size!
+        // ^small^ -> 11px mixed inline font size
         if bytes[i] == b'^'
             && let Some(rel_end) = text[i + 1..].find('^')
             && rel_end > 0
@@ -733,7 +561,7 @@ fn add_inline_spans(
             entries.push(RangeEntry::new(
                 content_start,
                 content_end,
-                Decoration::Mark(MarkStyle::color(small_fg).with_font_size(px(11.0))),
+                Decoration::Mark(MarkStyle::color(colors.small_fg).with_font_size(px(11.0))),
             ));
             if !focused {
                 entries.push(RangeEntry::new(
@@ -765,8 +593,8 @@ fn add_inline_spans(
                 content_start,
                 content_end,
                 Decoration::Mark(
-                    MarkStyle::color(code_fg)
-                        .with_background(code_bg)
+                    MarkStyle::color(colors.code_fg)
+                        .with_background(colors.code_bg)
                         .with_font_family("Menlo")
                         .with_font_size(px(14.0)),
                 ),
@@ -818,7 +646,6 @@ fn add_inline_spans(
             continue;
         }
 
-        // Advance by full UTF-8 character width so `i` always stays on a char boundary.
         i += text[i..].chars().next().map_or(1, char::len_utf8);
     }
 }
@@ -826,35 +653,19 @@ fn add_inline_spans(
 fn highlight_rust_line(
     line_from: usize,
     text: &str,
-    is_dark: bool,
+    colors: ui::DocumentColors,
     entries: &mut Vec<RangeEntry<Decoration>>,
 ) {
-    let (comment_fg, str_fg, kw_fg, ty_fg) = if is_dark {
-        (
-            rgb(0x6c7086).into(),
-            rgb(0xa6e3a1).into(),
-            rgb(0xcba6f7).into(),
-            rgb(0xf9e2af).into(),
-        )
-    } else {
-        (
-            rgb(0x6e7781).into(),
-            rgb(0x0a3069).into(),
-            rgb(0xcf222e).into(),
-            rgb(0x953800).into(),
-        )
-    };
     if let Some(comment_idx) = text.find("//") {
         entries.push(RangeEntry::new(
             line_from + comment_idx,
             line_from + text.len(),
-            Decoration::Mark(MarkStyle::color(comment_fg).with_italic()),
+            Decoration::Mark(MarkStyle::color(colors.rust_comment).with_italic()),
         ));
     }
     let code_end = text.find("//").unwrap_or(text.len());
     let code = &text[..code_end];
 
-    // Highlight quoted strings and keywords
     let bytes = code.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -864,7 +675,7 @@ fn highlight_rust_line(
             entries.push(RangeEntry::new(
                 line_from + i,
                 line_from + i + rel + 2,
-                Decoration::Mark(MarkStyle::color(str_fg)),
+                Decoration::Mark(MarkStyle::color(colors.rust_string)),
             ));
             i += rel + 2;
             continue;
@@ -893,13 +704,15 @@ fn highlight_rust_line(
                 entries.push(RangeEntry::new(
                     line_from + start,
                     line_from + i,
-                    Decoration::Mark(MarkStyle::color(kw_fg).with_weight(FontWeight::SEMIBOLD)),
+                    Decoration::Mark(
+                        MarkStyle::color(colors.rust_keyword).with_weight(FontWeight::SEMIBOLD),
+                    ),
                 ));
             } else if word.chars().next().is_some_and(|c| c.is_uppercase()) {
                 entries.push(RangeEntry::new(
                     line_from + start,
                     line_from + i,
-                    Decoration::Mark(MarkStyle::color(ty_fg)),
+                    Decoration::Mark(MarkStyle::color(colors.rust_type)),
                 ));
             }
             continue;
@@ -909,12 +722,11 @@ fn highlight_rust_line(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Slash Commands & Typst Completions via Official `damirror-autocomplete`!
+// 4. Slash Commands & Typst Completions via Official `damirror-autocomplete`
 // ---------------------------------------------------------------------------
 
 fn typst_completion_sources() -> Extension {
     completion_source_fn(|ctx| {
-        // Trigger on `/` slash commands or `#` Typst directives.
         let range = ctx.match_before(|c| c == '/' || c == '#' || c.is_ascii_alphanumeric())?;
         let typed = ctx.doc.slice_str(range.clone());
 
@@ -1004,57 +816,26 @@ impl Panel for StudyDeckPanel {
         _window: &mut Window,
         _cx: &mut App,
     ) -> AnyElement {
-        let theme = state.facet::<ThemeFacet>();
-        let is_dark = theme.background.l < 0.5;
+        let is_dark = state.facet::<ThemeFacet>().background.l < 0.5;
         let study = state
             .try_field::<StudyDocField>()
             .cloned()
             .unwrap_or_default();
         let ed = view.clone();
 
-        let (bg, fg, border, btn_bg) = if is_dark {
-            (rgb(0x181825), rgb(0xbac2de), rgb(0x313244), rgb(0x313244))
-        } else {
-            (rgb(0xf0f0f3), rgb(0x24292f), rgb(0xd0d7de), rgb(0xe2e8f0))
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(14.0))
-            .py(px(6.0))
-            .bg(bg)
-            .border_t_1()
-            .border_color(border)
-            .text_size(px(12.0))
-            .text_color(fg)
-            .child(format!(
-                "Study Deck:  {} flashcards ({} flipped)  |  Tasks: {}/{} done  |  `/` slash menu  ·  Mod+F find  ·  Mod+D multi-cursor",
-                study.flashcards.len(),
-                study.flipped.len(),
-                study.tasks_done,
-                study.tasks_total,
-            ))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(2.0))
-                    .rounded(px(5.0))
-                    .bg(btn_bg)
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                        cx.stop_propagation();
-                        ed.update(cx, |v, cx| {
-                            let _ = v.dispatch(
-                                TransactionSpec::new().effect(FlipAllFlashcards),
-                                cx,
-                            );
-                        });
-                    })
-                    .child("Flip All Cards"),
-            )
-            .into_any_element()
+        ui::study_deck_panel_view(
+            is_dark,
+            study.flashcards.len(),
+            study.flipped.len(),
+            study.tasks_done,
+            study.tasks_total,
+            move |_, _window, cx| {
+                cx.stop_propagation();
+                ed.update(cx, |v, cx| {
+                    let _ = v.dispatch(TransactionSpec::new().effect(FlipAllFlashcards), cx);
+                });
+            },
+        )
     }
 }
 
@@ -1112,6 +893,7 @@ impl TypstStudioApp {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let live_preview_slot = Compartment::new();
         let palette_slot = Compartment::new();
+        let is_dark = ui::is_system_dark(window);
 
         let state = EditorState::create(
             STUDIO_DOC,
@@ -1123,13 +905,14 @@ impl TypstStudioApp {
                 StateFieldExt::new(StudyDocField),
                 panel(StudyDeckPanel),
                 palette_slot.of(theme_override(ThemeOverride::colors_from(
-                    &EditorTheme::dark(),
+                    &ui::native_editor_theme(is_dark),
                 ))),
                 theme_override(
                     ThemeOverride::new()
                         .font_family("Georgia")
                         .font_size(px(17.0))
-                        .line_height(px(26.0)),
+                        .line_height(px(26.0))
+                        .padding(px(24.0), px(16.0)),
                 )
                 .with_precedence(Precedence::High),
                 live_preview_slot.of(view_plugin(|_, _| TypstLivePreviewPlugin)),
@@ -1152,12 +935,15 @@ impl TypstStudioApp {
             live_preview_slot,
             palette_slot,
             live_preview_on: true,
-            is_dark: true,
+            is_dark,
         }
     }
 
-    pub(crate) fn toggle_live_preview(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.live_preview_on = !self.live_preview_on;
+    fn set_live_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.live_preview_on == enabled {
+            return;
+        }
+        self.live_preview_on = enabled;
         let ext = if self.live_preview_on {
             view_plugin(|_, _| TypstLivePreviewPlugin)
         } else {
@@ -1170,13 +956,14 @@ impl TypstStudioApp {
         cx.notify();
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn toggle_live_preview(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.set_live_preview(!self.live_preview_on, cx);
+    }
+
     pub(crate) fn toggle_theme(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.is_dark = !self.is_dark;
-        let base = if self.is_dark {
-            EditorTheme::dark()
-        } else {
-            EditorTheme::light()
-        };
+        let base = ui::native_editor_theme(self.is_dark);
         let eff = self
             .palette_slot
             .reconfigure(theme_override(ThemeOverride::colors_from(&base)));
@@ -1189,88 +976,55 @@ impl TypstStudioApp {
 
 impl Render for TypstStudioApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (bar_bg, bar_fg, border) = if self.is_dark {
-            (rgb(0x181825), rgb(0xbac2de), rgb(0x313244))
-        } else {
-            (rgb(0xf0f0f3), rgb(0x24292f), rgb(0xd0d7de))
-        };
+        let p = ui::NativePalette::for_mode(self.is_dark);
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(bar_bg)
-            .text_color(bar_fg)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child("damirror — Phase 4 Obsidian-Like Typst + Flashcards Demo")
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, w, cx| {
-                                            this.toggle_live_preview(w, cx)
-                                        }),
-                                    )
-                                    .child(if self.live_preview_on {
-                                        "Mode: Live Preview"
-                                    } else {
-                                        "Mode: Raw Source"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, w, cx| this.toggle_theme(w, cx)),
-                                    )
-                                    .child(if self.is_dark { "Light" } else { "Dark" }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Editor::new(&self.editor).size_full()),
-            )
+        let mode_switcher = ui::segmented_control(
+            p,
+            [
+                ui::segment_item(
+                    "mode-preview",
+                    p,
+                    "Live Preview",
+                    self.live_preview_on,
+                    cx.listener(|this, _, _, cx| this.set_live_preview(true, cx)),
+                ),
+                ui::segment_item(
+                    "mode-source",
+                    p,
+                    "Source",
+                    !self.live_preview_on,
+                    cx.listener(|this, _, _, cx| this.set_live_preview(false, cx)),
+                ),
+            ],
+        );
+
+        let titlebar = ui::unified_titlebar(
+            p,
+            ui::window_title(p, "Typst Studio", Some("Live Preview & Flashcards")),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(mode_switcher)
+                .child(ui::toolbar_divider(p))
+                .child(ui::toolbar_button(
+                    "toggle-theme",
+                    p,
+                    if self.is_dark { "Light" } else { "Dark" },
+                    cx.listener(|this, _, w, cx| this.toggle_theme(w, cx)),
+                )),
+        );
+
+        ui::window_shell(p, titlebar, Editor::new(&self.editor).size_full(), None)
     }
 }
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1020.0), px(740.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| TypstStudioApp::new(window, cx)),
-        )
+        let options = ui::window_options("damirror — Typst Studio", 1020.0, 740.0, cx);
+        cx.open_window(options, |window, cx| {
+            cx.new(|cx| TypstStudioApp::new(window, cx))
+        })
         .detach();
         cx.activate(true);
     });

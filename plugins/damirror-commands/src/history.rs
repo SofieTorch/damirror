@@ -36,8 +36,8 @@ impl HistoryTime {
 }
 
 use damirror_state::{
-    AddToHistory, ChangeSet, EditorSelection, EditorState, Extension, IntoExtension, StateField,
-    StateFieldExt, Transaction, TransactionSpec, UserEvent,
+    AddToHistory, Assoc, ChangeSet, ChangeSpec, EditorSelection, EditorState, Extension,
+    IntoExtension, StateField, StateFieldExt, Transaction, TransactionSpec, UserEvent,
 };
 use damirror_view::{EditorView, KeyBinding, keymap};
 use gpui::Context;
@@ -146,6 +146,10 @@ impl StateField for HistoryField {
         }
 
         if matches!(tr.annotation::<AddToHistory>(), Some(AddToHistory(false))) {
+            // Rebase existing undo/redo stacks over the non-history change so subsequent
+            // Undo/Redo preserves non-history edits and never fails with LengthMismatch.
+            rebase_stack(&mut value.done, tr.changes());
+            rebase_stack(&mut value.undone, tr.changes());
             return value;
         }
 
@@ -193,6 +197,98 @@ impl StateField for HistoryField {
     }
 }
 
+fn rebase_stack(stack: &mut Vec<HistoryEntry>, ext_changes: &ChangeSet) {
+    if stack.is_empty() {
+        return;
+    }
+    let mut cur_ext = ext_changes.clone();
+    let mut kept_rev = Vec::with_capacity(stack.len());
+    for mut entry in stack.drain(..).rev() {
+        if let Some((rebased_inv, next_ext)) = rebase_over_external(&entry.inverse, &cur_ext) {
+            let cur_desc = cur_ext.desc();
+            let next_desc = next_ext.desc();
+            entry.selection_after = entry.selection_after.map(&cur_desc);
+            entry.selection_before = entry.selection_before.map(&next_desc);
+            entry.inverse = rebased_inv;
+            kept_rev.push(entry);
+            cur_ext = next_ext;
+        } else {
+            // Stop at the first entry whose edited range conflicts with the external edit;
+            // older entries below it no longer match the document state.
+            break;
+        }
+    }
+    kept_rev.reverse();
+    *stack = kept_rev;
+}
+
+/// Rebases two concurrent `ChangeSet`s (`a` and `b`) that share the same base document.
+/// Returns `Some((a_over_b, b_over_a))` when their edited ranges are disjoint, or `None`
+/// if any edits overlap or touch at the same insertion point.
+fn rebase_over_external(a: &ChangeSet, b: &ChangeSet) -> Option<(ChangeSet, ChangeSet)> {
+    if a.len_before() != b.len_before() {
+        return None;
+    }
+    let mut a_ops: Vec<(usize, usize, String)> = Vec::new();
+    a.iter_changes(|from_a, to_a, _, _, ins| {
+        a_ops.push((from_a, to_a, ins.to_owned()));
+    });
+    let mut b_ops: Vec<(usize, usize, String)> = Vec::new();
+    b.iter_changes(|from_b, to_b, _, _, ins| {
+        b_ops.push((from_b, to_b, ins.to_owned()));
+    });
+
+    // Two-pointer disjointness check in O(|a| + |b|).
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a_ops.len() && j < b_ops.len() {
+        let (a0, a1, _) = &a_ops[i];
+        let (b0, b1, _) = &b_ops[j];
+        let conflicts = if a0 == a1 && b0 == b1 {
+            a0 == b0
+        } else if a0 == a1 {
+            a0 >= b0 && a0 <= b1
+        } else if b0 == b1 {
+            b0 >= a0 && b0 <= a1
+        } else {
+            a0 < b1 && b0 < a1
+        };
+        if conflicts {
+            return None;
+        }
+        if a1 < b1 || (a1 == b1 && a0 < b0) {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+
+    let b_desc = b.desc();
+    let mut a_specs = Vec::with_capacity(a_ops.len());
+    for (from, to, ins) in &a_ops {
+        let nf = b_desc.map_pos(*from, Assoc::After);
+        let nt = b_desc.map_pos(*to, Assoc::Before);
+        if nf > nt {
+            return None;
+        }
+        a_specs.push(ChangeSpec::replace(nf..nt, ins.as_str()));
+    }
+    let a_over_b = ChangeSet::from_specs(b.len_after(), a_specs).ok()?;
+
+    let a_desc = a.desc();
+    let mut b_specs = Vec::with_capacity(b_ops.len());
+    for (from, to, ins) in &b_ops {
+        let nf = a_desc.map_pos(*from, Assoc::After);
+        let nt = a_desc.map_pos(*to, Assoc::Before);
+        if nf > nt {
+            return None;
+        }
+        b_specs.push(ChangeSpec::replace(nf..nt, ins.as_str()));
+    }
+    let b_over_a = ChangeSet::from_specs(a.len_after(), b_specs).ok()?;
+
+    Some((a_over_b, b_over_a))
+}
+
 fn classify_event(tr: &Transaction) -> EventKind {
     if tr.is_user_event("input.type") {
         EventKind::Input
@@ -217,6 +313,9 @@ fn contains_newline(tr: &Transaction) -> bool {
 pub fn undo_spec(state: &EditorState) -> Option<TransactionSpec> {
     let hist = state.try_field::<HistoryField>()?;
     let top = hist.done.last()?;
+    if top.inverse.len_before() != state.doc().len_bytes() {
+        return None;
+    }
     Some(
         TransactionSpec::new()
             .change_set(top.inverse.clone())
@@ -232,6 +331,9 @@ pub fn undo_spec(state: &EditorState) -> Option<TransactionSpec> {
 pub fn redo_spec(state: &EditorState) -> Option<TransactionSpec> {
     let hist = state.try_field::<HistoryField>()?;
     let top = hist.undone.last()?;
+    if top.inverse.len_before() != state.doc().len_bytes() {
+        return None;
+    }
     Some(
         TransactionSpec::new()
             .change_set(top.inverse.clone())

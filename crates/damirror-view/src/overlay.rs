@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use damirror_state::{EditorState, Extension, Facet, facet_of};
+use damirror_state::{EditorState, Extension, Facet, TransactionSpec, facet_of};
 use gpui::{AnyElement, App, Entity, Window};
 
 use crate::view::EditorView;
@@ -147,4 +147,23 @@ pub fn hover_tooltip(
     source: impl Fn(&EditorState, usize) -> Option<TooltipSpec> + Send + Sync + 'static,
 ) -> Extension {
     facet_of::<HoverTooltipFacet>(Arc::new(source))
+}
+
+/// Effect pushing an asynchronous/external hover tooltip (e.g. from an LSP
+/// `textDocument/hover` response after receiving [`EditorEvent::Hover`](crate::EditorEvent::Hover)).
+#[derive(Clone)]
+pub struct SetHoverTooltip(pub Option<TooltipSpec>);
+
+/// Effect clearing any pushed asynchronous hover tooltip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearHoverTooltip;
+
+/// Builds a [`TransactionSpec`] displaying an asynchronous/pushed hover tooltip.
+pub fn set_hover_tooltip_spec(spec: TooltipSpec) -> TransactionSpec {
+    TransactionSpec::new().effect(SetHoverTooltip(Some(spec)))
+}
+
+/// Builds a [`TransactionSpec`] clearing any pushed hover tooltip.
+pub fn clear_hover_tooltip_spec() -> TransactionSpec {
+    TransactionSpec::new().effect(ClearHoverTooltip)
 }

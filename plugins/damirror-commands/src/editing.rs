@@ -68,6 +68,65 @@ pub fn delete_backward_spec(state: &EditorState) -> TransactionSpec {
     delete_backward_with_decorations_spec(state, &[])
 }
 
+/// Merges overlapping or duplicate deletion ranges `(from, to)` emitted by multi-cursor
+/// delete commands so `ChangeSet::from_specs` never rejects them with `Overlapping`,
+/// and computes the exact collapsed cursor positions after applying the merged deletes.
+fn build_merged_delete_spec(
+    raw_deletes: Vec<(usize, usize)>,
+    main_index: usize,
+    event: UserEvent,
+) -> TransactionSpec {
+    // 1. Merge overlapping `[from, to)` deletion ranges (already sorted by cursor order,
+    //    but sort defensively in case a word/line boundary jumps behind an earlier cursor).
+    let mut intervals: Vec<(usize, usize)> = raw_deletes
+        .iter()
+        .copied()
+        .filter(|&(f, t)| f < t)
+        .collect();
+    intervals.sort_unstable_by_key(|&(f, t)| (f, t));
+
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(intervals.len());
+    for (f, t) in intervals {
+        if let Some(last) = merged.last_mut()
+            && f <= last.1
+        {
+            last.1 = last.1.max(t);
+        } else {
+            merged.push((f, t));
+        }
+    }
+
+    // 2. Map every original cursor target `from` across the merged deletion set.
+    let new_ranges: Vec<SelectionRange> = raw_deletes
+        .iter()
+        .map(|&(from, _)| {
+            let mut removed_before = 0usize;
+            for &(mf, mt) in &merged {
+                if mt <= from {
+                    removed_before += mt - mf;
+                } else if mf < from {
+                    removed_before += from - mf;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            SelectionRange::cursor(from.saturating_sub(removed_before))
+        })
+        .collect();
+
+    let changes: Vec<ChangeSpec> = merged
+        .into_iter()
+        .map(|(f, t)| ChangeSpec::delete(f..t))
+        .collect();
+
+    TransactionSpec::new()
+        .changes(changes)
+        .selection(EditorSelection::create(new_ranges, main_index))
+        .user_event(event)
+        .scroll_into_view(true)
+}
+
 /// Like [`delete_backward_spec`], also respecting view-scoped `Decoration::Replace` spans
 /// (e.g. from [`EditorView::plugin_decorations`](damirror_view::EditorView::plugin_decorations)).
 pub fn delete_backward_with_decorations_spec(
@@ -75,37 +134,29 @@ pub fn delete_backward_with_decorations_spec(
     extra_decorations: &[RangeSet<Decoration>],
 ) -> TransactionSpec {
     let doc = state.doc();
-    let mut changes = Vec::new();
-    let mut new_ranges = Vec::with_capacity(state.selection().ranges().len());
-    let mut delta: isize = 0;
+    let raw_deletes: Vec<(usize, usize)> = state
+        .selection()
+        .ranges()
+        .iter()
+        .map(|range| {
+            if !range.is_empty() {
+                (range.from(), range.to())
+            } else if range.head > 0 {
+                let raw = doc.prev_grapheme(range.head);
+                let target =
+                    skip_atomic_ranges_with(state, extra_decorations, range.head, raw, true);
+                (target, range.head)
+            } else {
+                (0, 0)
+            }
+        })
+        .collect();
 
-    for range in state.selection().ranges() {
-        let (from, to) = if !range.is_empty() {
-            (range.from(), range.to())
-        } else if range.head > 0 {
-            let raw = doc.prev_grapheme(range.head);
-            let target = skip_atomic_ranges_with(state, extra_decorations, range.head, raw, true);
-            (target, range.head)
-        } else {
-            (0, 0)
-        };
-
-        if from < to {
-            changes.push(ChangeSpec::delete(from..to));
-        }
-        let new_pos = (from as isize + delta).max(0) as usize;
-        new_ranges.push(SelectionRange::cursor(new_pos));
-        delta -= (to - from) as isize;
-    }
-
-    TransactionSpec::new()
-        .changes(changes)
-        .selection(EditorSelection::create(
-            new_ranges,
-            state.selection().main_index(),
-        ))
-        .user_event(UserEvent::delete_backward())
-        .scroll_into_view(true)
+    build_merged_delete_spec(
+        raw_deletes,
+        state.selection().main_index(),
+        UserEvent::delete_backward(),
+    )
 }
 
 /// Deletes active selections, or the next extended grapheme cluster (or atomic
@@ -122,105 +173,81 @@ pub fn delete_forward_with_decorations_spec(
 ) -> TransactionSpec {
     let doc = state.doc();
     let len = doc.len_bytes();
-    let mut changes = Vec::new();
-    let mut new_ranges = Vec::with_capacity(state.selection().ranges().len());
-    let mut delta: isize = 0;
+    let raw_deletes: Vec<(usize, usize)> = state
+        .selection()
+        .ranges()
+        .iter()
+        .map(|range| {
+            if !range.is_empty() {
+                (range.from(), range.to())
+            } else if range.head < len {
+                let raw = doc.next_grapheme(range.head);
+                let target =
+                    skip_atomic_ranges_with(state, extra_decorations, range.head, raw, false);
+                (range.head, target)
+            } else {
+                (len, len)
+            }
+        })
+        .collect();
 
-    for range in state.selection().ranges() {
-        let (from, to) = if !range.is_empty() {
-            (range.from(), range.to())
-        } else if range.head < len {
-            let raw = doc.next_grapheme(range.head);
-            let target = skip_atomic_ranges_with(state, extra_decorations, range.head, raw, false);
-            (range.head, target)
-        } else {
-            (len, len)
-        };
-
-        if from < to {
-            changes.push(ChangeSpec::delete(from..to));
-        }
-        let new_pos = (from as isize + delta).max(0) as usize;
-        new_ranges.push(SelectionRange::cursor(new_pos));
-        delta -= (to - from) as isize;
-    }
-
-    TransactionSpec::new()
-        .changes(changes)
-        .selection(EditorSelection::create(
-            new_ranges,
-            state.selection().main_index(),
-        ))
-        .user_event(UserEvent::delete_forward())
-        .scroll_into_view(true)
+    build_merged_delete_spec(
+        raw_deletes,
+        state.selection().main_index(),
+        UserEvent::delete_forward(),
+    )
 }
 
 /// Deletes backward to the previous word boundary (or deletes active selection).
 pub fn delete_word_backward_spec(state: &EditorState) -> TransactionSpec {
     let doc = state.doc();
-    let mut changes = Vec::new();
-    let mut new_ranges = Vec::with_capacity(state.selection().ranges().len());
-    let mut delta: isize = 0;
+    let raw_deletes: Vec<(usize, usize)> = state
+        .selection()
+        .ranges()
+        .iter()
+        .map(|range| {
+            if !range.is_empty() {
+                (range.from(), range.to())
+            } else {
+                (prev_word_boundary(doc, range.head), range.head)
+            }
+        })
+        .collect();
 
-    for range in state.selection().ranges() {
-        let (from, to) = if !range.is_empty() {
-            (range.from(), range.to())
-        } else {
-            (prev_word_boundary(doc, range.head), range.head)
-        };
-        if from < to {
-            changes.push(ChangeSpec::delete(from..to));
-        }
-        let new_pos = (from as isize + delta).max(0) as usize;
-        new_ranges.push(SelectionRange::cursor(new_pos));
-        delta -= (to - from) as isize;
-    }
-
-    TransactionSpec::new()
-        .changes(changes)
-        .selection(EditorSelection::create(
-            new_ranges,
-            state.selection().main_index(),
-        ))
-        .user_event(UserEvent::delete_backward())
-        .scroll_into_view(true)
+    build_merged_delete_spec(
+        raw_deletes,
+        state.selection().main_index(),
+        UserEvent::delete_backward(),
+    )
 }
 
 /// Deletes backward to the start of the current logical line (or deletes active selection).
 pub fn delete_line_backward_spec(state: &EditorState) -> TransactionSpec {
     let doc = state.doc();
-    let mut changes = Vec::new();
-    let mut new_ranges = Vec::with_capacity(state.selection().ranges().len());
-    let mut delta: isize = 0;
-
-    for range in state.selection().ranges() {
-        let (from, to) = if !range.is_empty() {
-            (range.from(), range.to())
-        } else {
-            let line = doc.line_info_at(range.head);
-            let target = if range.head > line.from {
-                line.from
+    let raw_deletes: Vec<(usize, usize)> = state
+        .selection()
+        .ranges()
+        .iter()
+        .map(|range| {
+            if !range.is_empty() {
+                (range.from(), range.to())
             } else {
-                doc.prev_grapheme(range.head)
-            };
-            (target, range.head)
-        };
-        if from < to {
-            changes.push(ChangeSpec::delete(from..to));
-        }
-        let new_pos = (from as isize + delta).max(0) as usize;
-        new_ranges.push(SelectionRange::cursor(new_pos));
-        delta -= (to - from) as isize;
-    }
+                let line = doc.line_info_at(range.head);
+                let target = if range.head > line.from {
+                    line.from
+                } else {
+                    doc.prev_grapheme(range.head)
+                };
+                (target, range.head)
+            }
+        })
+        .collect();
 
-    TransactionSpec::new()
-        .changes(changes)
-        .selection(EditorSelection::create(
-            new_ranges,
-            state.selection().main_index(),
-        ))
-        .user_event(UserEvent::delete_backward())
-        .scroll_into_view(true)
+    build_merged_delete_spec(
+        raw_deletes,
+        state.selection().main_index(),
+        UserEvent::delete_backward(),
+    )
 }
 
 /// Moves all cursors horizontally by grapheme or word, optionally extending selection.
@@ -386,99 +413,230 @@ fn selected_line_indices(doc: &Text, sel: &EditorSelection) -> Vec<usize> {
     lines
 }
 
-/// Moves the line(s) covered by the main selection up by one line (`Alt-Up`).
-/// Returns `None` if already at line 0.
+/// Groups selection ranges into sorted, non-overlapping line blocks `(first_line, last_line, range_indices)`.
+/// When `merge_adjacent` is `true`, blocks whose line ranges are separated by at most 1 line
+/// (so moving up/down would collide on the boundary line) are merged into a single block.
+fn grouped_line_blocks(
+    doc: &Text,
+    selection: &EditorSelection,
+    merge_adjacent: bool,
+) -> Vec<(usize, usize, Vec<usize>)> {
+    let mut blocks: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+    for (idx, r) in selection.ranges().iter().enumerate() {
+        let (first, last) = range_line_span(doc, *r);
+        if let Some(prev) = blocks.last_mut() {
+            let touch = if merge_adjacent {
+                first <= prev.1 + 1
+            } else {
+                first <= prev.1
+            };
+            if touch {
+                prev.1 = prev.1.max(last);
+                prev.2.push(idx);
+                continue;
+            }
+        }
+        blocks.push((first, last, vec![idx]));
+    }
+    blocks
+}
+
+fn line_break_str(doc: &Text, line_idx: usize) -> String {
+    let info = doc.line_info(line_idx);
+    if info.to_with_newline > info.to {
+        doc.slice_str(info.to..info.to_with_newline).into_owned()
+    } else if doc.len_lines() > 1 {
+        let l0 = doc.line_info(0);
+        if l0.to_with_newline > l0.to {
+            doc.slice_str(l0.to..l0.to_with_newline).into_owned()
+        } else {
+            "\n".to_owned()
+        }
+    } else {
+        "\n".to_owned()
+    }
+}
+
+/// Moves the line(s) covered by every active selection up by one line (`Alt-Up`).
+/// Returns `None` if no selected block can move upward.
 pub fn move_line_up_spec(state: &EditorState) -> Option<TransactionSpec> {
     let doc = state.doc();
-    let main = state.selection().main();
-    let (first, last) = range_line_span(doc, main);
-    if first == 0 {
+    let sel = state.selection();
+    // Blocks separated by only 1 line (`first == prev.last + 2`) would both touch the
+    // shared intervening line when moving up, so merge whenever `first <= prev.last + 2`.
+    let mut blocks: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+    for (idx, r) in sel.ranges().iter().enumerate() {
+        let (first, last) = range_line_span(doc, *r);
+        if let Some(prev) = blocks.last_mut()
+            && first <= prev.1 + 1
+        {
+            prev.1 = prev.1.max(last);
+            prev.2.push(idx);
+            continue;
+        }
+        blocks.push((first, last, vec![idx]));
+    }
+
+    let mut changes = Vec::new();
+    let mut next_ranges = sel.ranges().to_vec();
+
+    for (first, last, members) in blocks {
+        if first == 0 {
+            continue;
+        }
+        let above_info = doc.line_info(first - 1);
+        let block_start = doc.line_info(first).from;
+        let block_end = doc.line_info(last).to;
+        let sep = doc.slice_str(above_info.to..above_info.to_with_newline);
+
+        let above_text = doc.line_text(first - 1);
+        let block_text = doc.slice_str(block_start..block_end);
+        let shift = block_start - above_info.from;
+        let replacement = format!("{block_text}{sep}{above_text}");
+
+        changes.push(ChangeSpec::replace(above_info.from..block_end, replacement));
+        for idx in members {
+            let r = sel.ranges()[idx];
+            next_ranges[idx] =
+                SelectionRange::range(r.anchor.saturating_sub(shift), r.head.saturating_sub(shift));
+        }
+    }
+
+    if changes.is_empty() {
         return None;
     }
-    let above_info = doc.line_info(first - 1);
-    let block_start = doc.line_info(first).from;
-    let block_end = doc.line_info(last).to;
 
-    let above_text = doc.line_text(first - 1);
-    let block_text = doc.slice_str(block_start..block_end);
-    let shift = above_text.len() + 1;
-    let replacement = format!("{block_text}\n{above_text}");
-
-    let next_sel = EditorSelection::single(
-        main.anchor.saturating_sub(shift),
-        main.head.saturating_sub(shift),
-    );
     Some(
         TransactionSpec::new()
-            .replace(above_info.from..block_end, replacement)
-            .selection(next_sel)
+            .changes(changes)
+            .selection(EditorSelection::create(next_ranges, sel.main_index()))
             .user_event(UserEvent::new_static("move.line"))
             .scroll_into_view(true),
     )
 }
 
-/// Moves the line(s) covered by the main selection down by one line (`Alt-Down`).
-/// Returns `None` if already at the final line.
+/// Moves the line(s) covered by every active selection down by one line (`Alt-Down`).
+/// Returns `None` if no selected block can move downward.
 pub fn move_line_down_spec(state: &EditorState) -> Option<TransactionSpec> {
     let doc = state.doc();
-    let main = state.selection().main();
-    let (first, last) = range_line_span(doc, main);
-    if last + 1 >= doc.len_lines() {
+    let sel = state.selection();
+    let line_count = doc.len_lines();
+
+    let mut blocks: Vec<(usize, usize, Vec<usize>)> = Vec::new();
+    for (idx, r) in sel.ranges().iter().enumerate() {
+        let (first, last) = range_line_span(doc, *r);
+        if let Some(prev) = blocks.last_mut()
+            && first <= prev.1 + 1
+        {
+            prev.1 = prev.1.max(last);
+            prev.2.push(idx);
+            continue;
+        }
+        blocks.push((first, last, vec![idx]));
+    }
+
+    let mut changes = Vec::new();
+    let mut next_ranges = sel.ranges().to_vec();
+
+    for (first, last, members) in blocks {
+        if last + 1 >= line_count {
+            continue;
+        }
+        let block_start = doc.line_info(first).from;
+        let last_info = doc.line_info(last);
+        let block_end = last_info.to;
+        let below_info = doc.line_info(last + 1);
+        let sep = doc.slice_str(last_info.to..last_info.to_with_newline);
+
+        let block_text = doc.slice_str(block_start..block_end);
+        let below_text = doc.line_text(last + 1);
+        let shift = below_text.len() + sep.len();
+        let replacement = format!("{below_text}{sep}{block_text}");
+
+        changes.push(ChangeSpec::replace(block_start..below_info.to, replacement));
+        for idx in members {
+            let r = sel.ranges()[idx];
+            next_ranges[idx] = SelectionRange::range(r.anchor + shift, r.head + shift);
+        }
+    }
+
+    if changes.is_empty() {
         return None;
     }
-    let block_start = doc.line_info(first).from;
-    let block_end = doc.line_info(last).to;
-    let below_info = doc.line_info(last + 1);
 
-    let block_text = doc.slice_str(block_start..block_end);
-    let below_text = doc.line_text(last + 1);
-    let shift = below_text.len() + 1;
-    let replacement = format!("{below_text}\n{block_text}");
-
-    let next_sel = EditorSelection::single(main.anchor + shift, main.head + shift);
     Some(
         TransactionSpec::new()
-            .replace(block_start..below_info.to, replacement)
-            .selection(next_sel)
+            .changes(changes)
+            .selection(EditorSelection::create(next_ranges, sel.main_index()))
             .user_event(UserEvent::new_static("move.line"))
             .scroll_into_view(true),
     )
 }
 
-/// Duplicates the line(s) covered by the main selection upward (`Shift-Alt-Up`),
-/// keeping the selection on the upper copy.
+/// Duplicates the line(s) covered by every active selection upward (`Shift-Alt-Up`),
+/// keeping the selections on the upper copies.
 pub fn copy_line_up_spec(state: &EditorState) -> TransactionSpec {
     let doc = state.doc();
-    let main = state.selection().main();
-    let (first, last) = range_line_span(doc, main);
-    let block_start = doc.line_info(first).from;
-    let block_end = doc.line_info(last).to;
-    let block_text = doc.slice_str(block_start..block_end);
+    let sel = state.selection();
+    let blocks = grouped_line_blocks(doc, sel, false);
+
+    let mut changes = Vec::with_capacity(blocks.len());
+    let mut next_ranges = sel.ranges().to_vec();
+    let mut delta = 0usize;
+
+    for (first, last, members) in blocks {
+        let block_start = doc.line_info(first).from;
+        let block_end = doc.line_info(last).to;
+        let sep = line_break_str(doc, last);
+        let block_text = doc.slice_str(block_start..block_end);
+        let inserted = format!("{sep}{block_text}");
+        let ins_len = inserted.len();
+
+        for idx in members {
+            let r = sel.ranges()[idx];
+            next_ranges[idx] = SelectionRange::range(r.anchor + delta, r.head + delta);
+        }
+        changes.push(ChangeSpec::insert(block_end, inserted));
+        delta += ins_len;
+    }
 
     TransactionSpec::new()
-        .insert(block_end, format!("\n{block_text}"))
-        .selection(EditorSelection::single(main.anchor, main.head))
+        .changes(changes)
+        .selection(EditorSelection::create(next_ranges, sel.main_index()))
         .user_event(UserEvent::input_type())
         .scroll_into_view(true)
 }
 
-/// Duplicates the line(s) covered by the main selection downward (`Shift-Alt-Down`),
-/// moving the selection onto the newly created lower copy.
+/// Duplicates the line(s) covered by every active selection downward (`Shift-Alt-Down`),
+/// moving the selections onto the newly created lower copies.
 pub fn copy_line_down_spec(state: &EditorState) -> TransactionSpec {
     let doc = state.doc();
-    let main = state.selection().main();
-    let (first, last) = range_line_span(doc, main);
-    let block_start = doc.line_info(first).from;
-    let block_end = doc.line_info(last).to;
-    let block_text = doc.slice_str(block_start..block_end);
-    let shift = block_text.len() + 1;
+    let sel = state.selection();
+    let blocks = grouped_line_blocks(doc, sel, false);
+
+    let mut changes = Vec::with_capacity(blocks.len());
+    let mut next_ranges = sel.ranges().to_vec();
+    let mut delta = 0usize;
+
+    for (first, last, members) in blocks {
+        let block_start = doc.line_info(first).from;
+        let block_end = doc.line_info(last).to;
+        let sep = line_break_str(doc, last);
+        let block_text = doc.slice_str(block_start..block_end);
+        let inserted = format!("{sep}{block_text}");
+        let ins_len = inserted.len();
+
+        delta += ins_len;
+        for idx in members {
+            let r = sel.ranges()[idx];
+            next_ranges[idx] = SelectionRange::range(r.anchor + delta, r.head + delta);
+        }
+        changes.push(ChangeSpec::insert(block_end, inserted));
+    }
 
     TransactionSpec::new()
-        .insert(block_end, format!("\n{block_text}"))
-        .selection(EditorSelection::single(
-            main.anchor + shift,
-            main.head + shift,
-        ))
+        .changes(changes)
+        .selection(EditorSelection::create(next_ranges, sel.main_index()))
         .user_event(UserEvent::input_type())
         .scroll_into_view(true)
 }
@@ -584,7 +742,7 @@ pub fn toggle_line_comment_spec(state: &EditorState) -> TransactionSpec {
         for &l in target_lines {
             let info = doc.line_info(l);
             let text = doc.line_text(l);
-            let col = min_indent.min(text.len());
+            let col = text.floor_char_boundary(min_indent.min(text.len()));
             changes.push(ChangeSpec::insert(info.from + col, token_sp.as_str()));
         }
     }
