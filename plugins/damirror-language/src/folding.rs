@@ -2,11 +2,47 @@
 //! [`fold_gutter`], [`fold_keymap`], and [`code_folding`]).
 
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+const MAX_FOLD_SCAN_LINES: usize = 5_000;
+
+struct FenceCache {
+    version_id: u64,
+    fence_lines: Arc<[usize]>,
+}
+
+static FENCE_CACHE: Mutex<Option<FenceCache>> = Mutex::new(None);
+
+fn fence_lines_for_doc(doc: &Text) -> Arc<[usize]> {
+    let vid = doc.version_id();
+    if let Ok(guard) = FENCE_CACHE.lock()
+        && let Some(cache) = guard.as_ref()
+        && cache.version_id == vid
+    {
+        return Arc::clone(&cache.fence_lines);
+    }
+
+    let src = doc.to_string();
+    let mut lines = Vec::new();
+    for (l, line) in src.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            lines.push(l);
+        }
+    }
+    let arc: Arc<[usize]> = lines.into();
+    if let Ok(mut guard) = FENCE_CACHE.lock() {
+        *guard = Some(FenceCache {
+            version_id: vid,
+            fence_lines: Arc::clone(&arc),
+        });
+    }
+    arc
+}
 
 use damirror_state::{
     Assoc, AtomicRanges, EditorSelection, EditorState, Extension, Facet, IntoExtension, LineInfo,
-    RangeEntry, RangeSet, StateField, StateFieldExt, Text, Transaction, TransactionSpec, facet_of,
+    RangeEntry, RangeSet, SelectionRange, StateField, StateFieldExt, Text, Transaction,
+    TransactionSpec, facet_of, transaction_extender,
 };
 use damirror_view::{
     Decoration, DecorationsFacet, EditorTheme, EditorView, Gutter, GutterMarker, KeyBinding,
@@ -100,24 +136,17 @@ impl FoldService for DefaultFoldService {
             return None;
         }
 
-        // 1. Fenced code block (```` ```lang ```` ... ```` ``` ````).
+        // 1. Fenced code block (```` ```lang ```` ... ```` ``` ````) via O(log F) cached fence index.
         if trimmed.starts_with("```") {
-            // Only treat as an opener if an even number of fence lines precede it.
-            let mut prior_fences = 0usize;
-            for l in 0..line {
-                if doc.line_text(l).trim_start().starts_with("```") {
-                    prior_fences += 1;
-                }
-            }
-            if prior_fences.is_multiple_of(2) {
-                for end in (line + 1)..line_count {
-                    if doc.line_text(end).trim_start().starts_with("```") {
-                        return Some(FoldRange {
-                            start_line: line,
-                            end_line: end,
-                        });
-                    }
-                }
+            let fences = fence_lines_for_doc(doc);
+            if let Ok(idx) = fences.binary_search(&line)
+                && idx.is_multiple_of(2)
+                && let Some(&end) = fences.get(idx + 1)
+            {
+                return Some(FoldRange {
+                    start_line: line,
+                    end_line: end,
+                });
             }
             return None;
         }
@@ -125,15 +154,18 @@ impl FoldService for DefaultFoldService {
         // 2. Multi-line `{ ... }`, `( ... )`, `[ ... ]` blocks.
         if let Some((open_ch, close_ch, initial_depth)) = unclosed_opener_on_line(&text) {
             let mut depth = initial_depth;
-            for end in (line + 1)..line_count {
+            let limit = (line + 1 + MAX_FOLD_SCAN_LINES).min(line_count);
+            for end in (line + 1)..limit {
                 let cur = doc.line_text(end);
-                depth = update_delimiter_depth(&cur, open_ch, close_ch, depth);
-                if depth == 0 {
+                let (next_depth, hit_zero) =
+                    update_delimiter_depth_tracking(&cur, open_ch, close_ch, depth);
+                if hit_zero {
                     return Some(FoldRange {
                         start_line: line,
                         end_line: end,
                     });
                 }
+                depth = next_depth;
             }
         }
 
@@ -144,7 +176,8 @@ impl FoldService for DefaultFoldService {
         let base_indent = leading_indent(&text);
         let mut last_body_line = None;
         let mut saw_deeper = false;
-        for l in (line + 1)..line_count {
+        let limit = (line + 1 + MAX_FOLD_SCAN_LINES).min(line_count);
+        for l in (line + 1)..limit {
             let cur = doc.line_text(l);
             if cur.trim().is_empty() {
                 continue;
@@ -191,10 +224,23 @@ fn unclosed_opener_on_line(line: &str) -> Option<(u8, u8, usize)> {
     None
 }
 
-fn update_delimiter_depth(line: &str, open: u8, close: u8, mut depth: usize) -> usize {
+fn update_delimiter_depth(line: &str, open: u8, close: u8, depth: usize) -> usize {
+    update_delimiter_depth_tracking(line, open, close, depth).0
+}
+
+/// Scans `line` updating delimiter `depth`. Returns `(final_depth, hit_zero)` where
+/// `hit_zero` is `true` if a previously non-zero `depth` reached `0` at any point on
+/// `line` (so `} else {` closes the `if` block instead of merging `if` and `else`).
+fn update_delimiter_depth_tracking(
+    line: &str,
+    open: u8,
+    close: u8,
+    mut depth: usize,
+) -> (usize, bool) {
     let bytes = line.as_bytes();
     let mut i = 0;
     let mut in_string = false;
+    let mut hit_zero = false;
 
     while i < bytes.len() {
         let b = bytes[i];
@@ -216,16 +262,15 @@ fn update_delimiter_depth(line: &str, open: u8, close: u8, mut depth: usize) -> 
             in_string = true;
         } else if b == open {
             depth += 1;
-        } else if b == close {
-            depth = depth.saturating_sub(1);
+        } else if b == close && depth > 0 {
+            depth -= 1;
             if depth == 0 {
-                // Keep scanning in case another opener starts on the same line,
-                // except when we were tracking an already-open outer block.
+                hit_zero = true;
             }
         }
         i += 1;
     }
-    depth
+    (depth, hit_zero)
 }
 
 // ---------------------------------------------------------------------------
@@ -329,8 +374,20 @@ impl StateField for FoldField {
                 if new_from < new_to && new_to <= doc.len_bytes() {
                     let start_line = doc.line_of_byte(new_from);
                     let end_line = doc.line_of_byte(new_to.saturating_sub(1).max(new_from));
+                    let start_info = doc.line_info(start_line);
+                    // If a line-join shifted `new_from` off the start of `start_line`, unfold
+                    // instead of hiding the joined preceding line.
+                    if new_from != start_info.from {
+                        continue;
+                    }
                     if start_line < end_line {
-                        next.push(build_fold_span(doc, start_line, end_line));
+                        let mut rebuilt = build_fold_span(doc, start_line, end_line);
+                        // Preserve exact mapped `new_to` so typing immediately at `span.to`
+                        // never expands the fold to swallow newly typed characters.
+                        rebuilt.to = new_to.min(rebuilt.to);
+                        if rebuilt.from < rebuilt.to {
+                            next.push(rebuilt);
+                        }
                     }
                 }
             }
@@ -338,7 +395,7 @@ impl StateField for FoldField {
         }
 
         // 2. Apply fold/unfold effects.
-        let services = tr.start_state().facet::<FoldServiceFacet>();
+        let services = tr.facet::<FoldServiceFacet>();
         for eff in tr.effects() {
             if eff.is::<UnfoldAll>() {
                 spans.clear();
@@ -692,9 +749,9 @@ pub fn fold_keymap() -> Extension {
 }
 
 /// Registers [`FoldField`] along with its dynamic [`DecorationsFacet`] and [`AtomicRanges`]
-/// providers, without adding the default fold service, gutter, or keymap.
+/// providers and cursor-safety extender, without adding the default fold service, gutter, or keymap.
 pub fn fold_field() -> Extension {
-    StateFieldExt::new(FoldField)
+    let field_ext = StateFieldExt::new(FoldField)
         .provide::<DecorationsFacet>(|fold_state| {
             let entries: Vec<_> = fold_state
                 .spans()
@@ -715,7 +772,86 @@ pub fn fold_field() -> Extension {
                 .collect();
             RangeSet::of(entries)
         })
-        .into_extension()
+        .into_extension();
+
+    // Ensure `FoldAll`, `FoldAtLine`, and `ToggleFoldAtLine` never trap cursors inside newly
+    // folded interiors.
+    let cursor_guard = transaction_extender(|tr| {
+        let mut has_fold_all = false;
+        let mut fold_lines: Vec<usize> = Vec::new();
+        for eff in tr.effects() {
+            if eff.is::<FoldAll>() {
+                has_fold_all = true;
+            } else if let Some(&FoldAtLine(line)) = eff.downcast_ref::<FoldAtLine>() {
+                fold_lines.push(line);
+            } else if let Some(&ToggleFoldAtLine(line)) = eff.downcast_ref::<ToggleFoldAtLine>() {
+                let already_folded = tr
+                    .start_state()
+                    .try_field::<FoldField>()
+                    .is_some_and(|fs| fs.fold_covering(line).is_some());
+                if !already_folded {
+                    fold_lines.push(line);
+                }
+            }
+        }
+        if !has_fold_all && fold_lines.is_empty() {
+            return None;
+        }
+
+        let doc = tr.new_doc();
+        let services = tr.facet::<FoldServiceFacet>();
+        let mut pending_spans: Vec<(usize, usize)> = Vec::new();
+        if has_fold_all {
+            let mut line = 0usize;
+            let total = doc.len_lines();
+            while line < total {
+                if let Some(range) = foldable_range_with_services(&services, doc, line) {
+                    let from = doc.line_info(range.start_line).from;
+                    let to = doc.line_info(range.end_line).to;
+                    pending_spans.push((from, to));
+                    line = range.end_line + 1;
+                } else {
+                    line += 1;
+                }
+            }
+        } else {
+            for line in fold_lines {
+                if let Some(range) = foldable_range_with_services(&services, doc, line) {
+                    let from = doc.line_info(range.start_line).from;
+                    let to = doc.line_info(range.end_line).to;
+                    pending_spans.push((from, to));
+                }
+            }
+        }
+        if pending_spans.is_empty() {
+            return None;
+        }
+
+        let sel = tr.new_selection();
+        let mut changed = false;
+        let mut adjusted = Vec::with_capacity(sel.ranges().len());
+        for r in sel.ranges() {
+            let mut anchor = r.anchor;
+            let mut head = r.head;
+            for &(from, to) in &pending_spans {
+                if anchor > from && anchor < to {
+                    anchor = from;
+                    changed = true;
+                }
+                if head > from && head < to {
+                    head = from;
+                    changed = true;
+                }
+            }
+            adjusted.push(SelectionRange::range(anchor, head));
+        }
+
+        changed.then(|| {
+            TransactionSpec::new().selection(EditorSelection::create(adjusted, sel.main_index()))
+        })
+    });
+
+    (field_ext, cursor_guard).into_extension()
 }
 
 /// Complete batteries-included code-folding bundle: [`fold_field`], [`default_fold_service`],

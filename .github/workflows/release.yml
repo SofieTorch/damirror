@@ -1,9 +1,13 @@
 name: Publish Workspace Crates to crates.io
 
 on:
+  pull_request:
+    branches: [main]
+    types: [closed]
   push:
     tags:
       - "v*"
+      - "*-v*"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -14,6 +18,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-publish
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -23,8 +31,18 @@ jobs:
   publish:
     name: Verify, Publish & Create GitHub Release
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.merged == true &&
+        contains(github.event.pull_request.labels.*.name, 'release') &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.merge_commit_sha || github.ref }}
+          fetch-depth: 0
 
       - name: Install GPUI Linux build dependencies
         run: |
@@ -56,16 +74,95 @@ jobs:
           shared-key: "damirror-linux"
           cache-on-failure: true
 
-      - name: Verify git tag matches workspace version
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Resolve and validate release version
+        id: release_meta
         run: |
-          TAG_VER="${GITHUB_REF_NAME#v}"
-          WS_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          echo "Tag version: $TAG_VER, Workspace version: $WS_VER"
-          if [ "$TAG_VER" != "$WS_VER" ]; then
-            echo "Mismatch between git tag ($TAG_VER) and Cargo.toml workspace version ($WS_VER)!"
-            exit 1
-          fi
+          set -euo pipefail
+          python3 - "${GITHUB_EVENT_NAME}" "${GITHUB_REF_NAME}" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re, subprocess, sys, urllib.error, urllib.request
+
+          event_name, ref_name = sys.argv[1], sys.argv[2]
+          meta = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
+                  text=True,
+              )
+          )
+          pkgs = {
+              p["name"]: p["version"]
+              for p in meta["packages"]
+              if p.get("publish") != []
+          }
+
+          def is_published(name: str, ver: str) -> bool:
+              url = f"https://crates.io/api/v1/crates/{name}/{ver}"
+              req = urllib.request.Request(url, headers={"User-Agent": "damirror-release-ci"})
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      return resp.status == 200
+              except urllib.error.HTTPError as err:
+                  if err.code == 404:
+                      return False
+                  raise
+
+          SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
+          def semver_key(v: str):
+              m = SEMVER_RE.match(v)
+              if not m:
+                  return (0, 0, 0, 0, v)
+              maj, mn, pat, pre = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+              return (maj, mn, pat, 1 if pre is None else 0, pre or "")
+
+          if event_name == "push":
+              if ref_name.startswith("v"):
+                  ver = ref_name[1:]
+                  tag = ref_name
+                  if ver not in pkgs.values():
+                      raise SystemExit(
+                          f"Error: no publishable crate matches git tag version ({ver})!"
+                      )
+              elif "-v" in ref_name:
+                  crate_name, ver = ref_name.rsplit("-v", 1)
+                  tag = ref_name
+                  if pkgs.get(crate_name) != ver:
+                      raise SystemExit(
+                          f"Error: tag {ref_name} does not match {crate_name} ({pkgs.get(crate_name)})!"
+                      )
+              else:
+                  raise SystemExit(f"Error: unrecognized release tag format: {ref_name}")
+              print(f"Release version (from tag {tag}): {ver}", file=sys.stderr)
+          elif event_name == "pull_request":
+              unpublished = {
+                  name: v for name, v in pkgs.items() if not is_published(name, v)
+              }
+              if not unpublished:
+                  raise SystemExit(
+                      "Error: PR has the 'release' label, but every crate version is already "
+                      "published on crates.io. Run ./scripts/release.sh before merging."
+                  )
+              if "damirror" in unpublished:
+                  ver = unpublished["damirror"]
+                  tag = f"v{ver}"
+              elif len(unpublished) == 1:
+                  only_name, ver = next(iter(unpublished.items()))
+                  tag = f"{only_name}-v{ver}"
+              else:
+                  ver = max(unpublished.values(), key=semver_key)
+                  tag = f"v{ver}"
+              print(f"Release tag (from unpublished crates): {tag}", file=sys.stderr)
+              print(f"Pending publish: {', '.join(sorted(unpublished))}", file=sys.stderr)
+          else:
+              ver = pkgs.get("damirror") or max(pkgs.values(), key=semver_key)
+              tag = f"v{ver}"
+              print(f"Release version (workflow_dispatch): {ver}", file=sys.stderr)
+
+          for name, v in sorted(pkgs.items()):
+              marker = " (release)" if v == ver else ""
+              print(f"  {name}: {v}{marker}", file=sys.stderr)
+
+          print(f"version={ver}")
+          print(f"tag={tag}")
+          PY
 
       - name: Run unit tests & rustdoc check
         env:
@@ -79,8 +176,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         run: cargo publish --workspace --dry-run
 
-      - name: Publish workspace crates to crates.io (idempotent, dependency order)
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+      - name: Publish changed crates to crates.io (idempotent, dependency order)
+        id: publish_crates
+        if: >-
+          github.event_name == 'pull_request' ||
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -90,7 +191,6 @@ jobs:
             exit 1
           fi
 
-          WS_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           CRATES=(
             damirror-state
             damirror-view
@@ -102,13 +202,34 @@ jobs:
             damirror
           )
 
+          PUBLISHED=()
+          SKIPPED=()
+
           for crate in "${CRATES[@]}"; do
-            if curl -sf -A "damirror-release-ci" "https://crates.io/api/v1/crates/${crate}/${WS_VER}" >/dev/null; then
-              echo "Skipping ${crate} ${WS_VER} (already published on crates.io)"
+            CRATE_VER="$(python3 - "$crate" <<'PY'
+          import json, subprocess, sys
+          target = sys.argv[1]
+          meta = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
+                  text=True,
+              )
+          )
+          for p in meta["packages"]:
+              if p["name"] == target:
+                  print(p["version"])
+                  raise SystemExit(0)
+          raise SystemExit(f"Crate not found in workspace: {target}")
+          PY
+          )"
+
+            if curl -sf -A "damirror-release-ci" "https://crates.io/api/v1/crates/${crate}/${CRATE_VER}" >/dev/null; then
+              echo "Skipping ${crate} ${CRATE_VER} (unchanged / already published on crates.io)"
+              SKIPPED+=("${crate}")
               continue
             fi
 
-            echo "Publishing ${crate} ${WS_VER}..."
+            echo "Publishing ${crate} ${CRATE_VER}..."
             set +e
             OUTPUT=$(cargo publish -p "${crate}" 2>&1)
             STATUS=$?
@@ -125,40 +246,88 @@ jobs:
               fi
             fi
 
+            PUBLISHED+=("${crate}")
             # Give crates.io index a brief moment before dependent crates resolve this version.
             sleep 15
           done
 
-      - name: Create GitHub Release linked to crates.io & docs.rs
-        if: startsWith(github.ref, 'refs/tags/v')
+          echo "Published: ${PUBLISHED[*]:-(none)}"
+          echo "Skipped:   ${SKIPPED[*]:-(none)}"
+          echo "published=${PUBLISHED[*]:-}" >> "$GITHUB_OUTPUT"
+
+      - name: Create and push git tag on merged main commit
+        if: github.event_name == 'pull_request'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          VER="${TAG#v}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists; skipping tag creation."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" "${MERGE_SHA}" -m "Release ${TAG}"
+          git push origin "${TAG}"
+          echo "Created and pushed tag ${TAG} at ${MERGE_SHA}."
 
+      - name: Create GitHub Release linked to crates.io & docs.rs
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          VER: ${{ steps.release_meta.outputs.version }}
+          PUBLISHED_LIST: ${{ steps.publish_crates.outputs.published }}
+        run: |
+          set -euo pipefail
           PRERELEASE_FLAG=""
           if [[ "${VER}" == *-* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          NOTES="$(cat <<EOF
-          ### Published Crates (\`${VER}\`)
-
-          | Crate | crates.io | API Docs |
-          | :--- | :--- | :--- |
-          | \`damirror\` (facade) | [crates.io/crates/damirror/${VER}](https://crates.io/crates/damirror/${VER}) | [docs.rs/damirror/${VER}](https://docs.rs/damirror/${VER}) |
-          | \`damirror-state\` | [crates.io/crates/damirror-state/${VER}](https://crates.io/crates/damirror-state/${VER}) | [docs.rs/damirror-state/${VER}](https://docs.rs/damirror-state/${VER}) |
-          | \`damirror-view\` | [crates.io/crates/damirror-view/${VER}](https://crates.io/crates/damirror-view/${VER}) | [docs.rs/damirror-view/${VER}](https://docs.rs/damirror-view/${VER}) |
-          | \`damirror-commands\` | [crates.io/crates/damirror-commands/${VER}](https://crates.io/crates/damirror-commands/${VER}) | [docs.rs/damirror-commands/${VER}](https://docs.rs/damirror-commands/${VER}) |
-          | \`damirror-autocomplete\` | [crates.io/crates/damirror-autocomplete/${VER}](https://crates.io/crates/damirror-autocomplete/${VER}) | [docs.rs/damirror-autocomplete/${VER}](https://docs.rs/damirror-autocomplete/${VER}) |
-          | \`damirror-search\` | [crates.io/crates/damirror-search/${VER}](https://crates.io/crates/damirror-search/${VER}) | [docs.rs/damirror-search/${VER}](https://docs.rs/damirror-search/${VER}) |
-          | \`damirror-language\` | [crates.io/crates/damirror-language/${VER}](https://crates.io/crates/damirror-language/${VER}) | [docs.rs/damirror-language/${VER}](https://docs.rs/damirror-language/${VER}) |
-          | \`damirror-lint\` | [crates.io/crates/damirror-lint/${VER}](https://crates.io/crates/damirror-lint/${VER}) | [docs.rs/damirror-lint/${VER}](https://docs.rs/damirror-lint/${VER}) |
-
-          **Guides & Tutorials:** https://sofietorch.github.io/damirror/
-          EOF
+          NOTES="$(python3 - "$TAG" "$VER" "$PUBLISHED_LIST" <<'PY'
+          import json, subprocess, sys
+          tag, ver = sys.argv[1], sys.argv[2]
+          published = set(sys.argv[3].split())
+          meta = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"],
+                  text=True,
+              )
+          )
+          versions = {p["name"]: p["version"] for p in meta["packages"]}
+          order = [
+              ("damirror", "`damirror` (facade)"),
+              ("damirror-state", "`damirror-state`"),
+              ("damirror-view", "`damirror-view`"),
+              ("damirror-commands", "`damirror-commands`"),
+              ("damirror-autocomplete", "`damirror-autocomplete`"),
+              ("damirror-search", "`damirror-search`"),
+              ("damirror-language", "`damirror-language`"),
+              ("damirror-lint", "`damirror-lint`"),
+          ]
+          lines = [
+              f"### Crates (`{tag}`)",
+              "",
+              "| Crate | Version | Status | crates.io | API Docs |",
+              "| :--- | :--- | :--- | :--- | :--- |",
+          ]
+          for name, label in order:
+              cv = versions[name]
+              is_updated = (name in published) if published else (cv == ver)
+              status = "**Updated**" if is_updated else "Unchanged"
+              lines.append(
+                  f"| {label} | `{cv}` | {status} | "
+                  f"[crates.io/crates/{name}/{cv}](https://crates.io/crates/{name}/{cv}) | "
+                  f"[docs.rs/{name}/{cv}](https://docs.rs/{name}/{cv}) |"
+              )
+          lines.extend([
+              "",
+              "**Guides & Tutorials:** https://sofietorch.github.io/damirror/",
+          ])
+          print("\n".join(lines))
+          PY
           )"
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

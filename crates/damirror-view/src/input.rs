@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use damirror_state::{EditorSelection, TransactionSpec, UserEvent};
+use damirror_state::{ChangeSpec, EditorSelection, SelectionRange, TransactionSpec, UserEvent};
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, px};
 
 use crate::view::EditorView;
@@ -72,13 +72,44 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let had_marked = self.marked_range.take();
+
+        // When typing directly with multiple cursors/selections (no explicit IME/UTF-16 range),
+        // insert at every selection range instead of collapsing secondary cursors.
+        if range_utf16.is_none()
+            && had_marked.is_none()
+            && self.state.selection().ranges().len() > 1
+        {
+            let sel = self.state.selection();
+            let ranges = sel.ranges();
+            let mut specs = Vec::with_capacity(ranges.len());
+            let mut new_ranges = Vec::with_capacity(ranges.len());
+            let mut delta: isize = 0;
+
+            for r in ranges {
+                let span = r.as_range();
+                specs.push(ChangeSpec::replace(span.clone(), new_text));
+                let new_pos =
+                    ((span.start as isize) + delta + (new_text.len() as isize)).max(0) as usize;
+                new_ranges.push(SelectionRange::cursor(new_pos));
+                delta += (new_text.len() as isize) - ((span.end - span.start) as isize);
+            }
+
+            let spec = TransactionSpec::new()
+                .changes(specs)
+                .selection(EditorSelection::create(new_ranges, sel.main_index()))
+                .user_event(UserEvent::input_type())
+                .scroll_into_view(true);
+
+            let _ = self.dispatch(spec, cx);
+            return;
+        }
+
         let replace_range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
-            .or_else(|| self.marked_range.clone())
+            .or(had_marked)
             .unwrap_or_else(|| self.state.selection().main().as_range());
-
-        self.marked_range = None;
 
         let new_cursor = replace_range.start + new_text.len();
         let spec = TransactionSpec::new()
@@ -115,11 +146,10 @@ impl EntityInputHandler for EditorView {
             EditorSelection::cursor(marked_end)
         };
 
-        self.marked_range = if new_text.is_empty() {
-            None
-        } else {
-            Some(marked_start..marked_end)
-        };
+        let had_change = !replace_range.is_empty() || !new_text.is_empty();
+        // Clear existing marked_range before dispatch so dispatch won't double-remap it;
+        // only restore it if the transaction actually succeeded and wasn't rejected (e.g. ReadOnly).
+        self.marked_range = None;
 
         let spec = TransactionSpec::new()
             .replace(replace_range, new_text)
@@ -127,7 +157,18 @@ impl EntityInputHandler for EditorView {
             .user_event(UserEvent::input_type())
             .scroll_into_view(true);
 
-        let _ = self.dispatch(spec, cx);
+        if let Ok(tr) = self.dispatch(spec, cx)
+            && !new_text.is_empty()
+            && (!had_change || tr.doc_changed())
+        {
+            let doc = tr.state().doc();
+            let len = doc.len_bytes();
+            let s = doc.floor_char_boundary(marked_start.min(len));
+            let e = doc.floor_char_boundary(marked_end.min(len));
+            if s < e {
+                self.marked_range = Some(s..e);
+            }
+        }
     }
 
     fn bounds_for_range(
@@ -138,7 +179,7 @@ impl EntityInputHandler for EditorView {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let byte_range = self.range_from_utf16(&range_utf16);
-        let snap = self.layout_snapshot.as_ref()?;
+        let snap = self.layout_snapshot()?;
         let doc = self.state.doc();
         let affinity = self.state.selection().main().affinity;
         snap.caret_bounds_for_offset(byte_range.start, affinity, doc, px(2.0))
@@ -151,7 +192,7 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let snap = self.layout_snapshot.as_ref()?;
+        let snap = self.layout_snapshot()?;
         let (byte_offset, _) = snap.doc_offset_for_point(point, self.state.doc());
         Some(self.state.doc().byte_to_utf16(byte_offset))
     }

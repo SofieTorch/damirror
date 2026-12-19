@@ -53,6 +53,8 @@ pub struct LintState {
     pushed: Vec<Diagnostic>,
     pulled: Vec<Diagnostic>,
     merged: Vec<Diagnostic>,
+    /// Running maximum `range.end` across `merged[0..=i]` for `O(log D + k)` range queries.
+    prefix_max_end: Vec<usize>,
     pub panel_open: bool,
 }
 
@@ -79,7 +81,9 @@ impl LintState {
 
     /// Iterates over diagnostics whose span covers UTF-8 byte offset `pos`.
     pub fn diagnostics_at(&self, pos: usize) -> impl Iterator<Item = &Diagnostic> {
-        self.merged.iter().filter(move |d| {
+        let end_idx = self.merged.partition_point(|d| d.range.start <= pos);
+        let start_idx = self.prefix_max_end[..end_idx].partition_point(|&m| m < pos);
+        self.merged[start_idx..end_idx].iter().filter(move |d| {
             if d.range.start < d.range.end {
                 pos >= d.range.start && pos <= d.range.end
             } else {
@@ -88,26 +92,45 @@ impl LintState {
         })
     }
 
+    /// Returns the slice of diagnostics that may overlap `range` (for fast viewport rendering).
+    pub(crate) fn candidates_in(&self, range: Range<usize>) -> &[Diagnostic] {
+        let end_idx = self.merged.partition_point(|d| d.range.start <= range.end);
+        let start_idx = self.prefix_max_end[..end_idx].partition_point(|&m| m < range.start);
+        &self.merged[start_idx..end_idx]
+    }
+
     /// Returns the highest [`Severity`] among all diagnostics intersecting `line_range`, if any.
     pub fn max_severity_in(&self, line_range: Range<usize>) -> Option<Severity> {
-        self.merged
-            .iter()
-            .filter(|d| {
-                if d.range.start < d.range.end {
-                    d.range.start <= line_range.end && d.range.end >= line_range.start
-                } else {
-                    d.range.start >= line_range.start && d.range.start <= line_range.end
-                }
-            })
-            .map(|d| d.severity)
-            .max()
+        let end_idx = self
+            .merged
+            .partition_point(|d| d.range.start <= line_range.end);
+        let mut best: Option<Severity> = None;
+        for i in (0..end_idx).rev() {
+            if self.prefix_max_end[i] < line_range.start {
+                break;
+            }
+            let d = &self.merged[i];
+            let intersects = if d.range.start < d.range.end {
+                d.range.start <= line_range.end && d.range.end > line_range.start
+            } else {
+                d.range.start >= line_range.start && d.range.start <= line_range.end
+            };
+            if intersects {
+                best = Some(best.map_or(d.severity, |b| b.max(d.severity)));
+            }
+        }
+        best
     }
 
     /// Returns the first diagnostic intersecting `line_range`, if any.
     pub fn first_diagnostic_in(&self, line_range: Range<usize>) -> Option<&Diagnostic> {
-        self.merged.iter().find(|d| {
+        let end_idx = self
+            .merged
+            .partition_point(|d| d.range.start <= line_range.end);
+        let start_idx = self.prefix_max_end[..end_idx].partition_point(|&m| m < line_range.start);
+        self.merged[start_idx..end_idx].iter().find(|d| {
             if d.range.start < d.range.end {
-                d.range.start <= line_range.end && d.range.end >= line_range.start
+                d.range.start <= line_range.end && d.range.end > line_range.start
             } else {
                 d.range.start >= line_range.start && d.range.start <= line_range.end
             }
@@ -121,6 +144,15 @@ impl LintState {
         self.merged.extend(self.pulled.iter().cloned());
         self.merged
             .sort_by_key(|d| (d.range.start, d.range.end, Reverse(d.severity)));
+        self.prefix_max_end.clear();
+        self.prefix_max_end.reserve(self.merged.len());
+        let mut max_end = 0usize;
+        for d in &self.merged {
+            if d.range.end > max_end {
+                max_end = d.range.end;
+            }
+            self.prefix_max_end.push(max_end);
+        }
     }
 }
 
@@ -136,6 +168,7 @@ impl StateField for LintField {
             pushed: Vec::new(),
             pulled,
             merged: Vec::new(),
+            prefix_max_end: Vec::new(),
             panel_open: false,
         };
         ls.rebuild_merged();
@@ -146,13 +179,18 @@ impl StateField for LintField {
         let doc = tr.new_doc();
         let mut dirty = false;
 
-        // 1. Remap pushed diagnostics across document edits.
+        // 1. Remap pushed diagnostics across document edits; prune spans that were
+        // completely deleted (instead of leaving 0-width ghost squiggles on unrelated text).
         if tr.doc_changed() && !value.pushed.is_empty() {
             let desc = tr.changes().desc();
             let mut mapped = Vec::with_capacity(value.pushed.len());
             for mut diag in value.pushed {
+                let was_non_empty = diag.range.start < diag.range.end;
                 let start = doc.floor_char_boundary(desc.map_pos(diag.range.start, Assoc::After));
                 let end = doc.floor_char_boundary(desc.map_pos(diag.range.end, Assoc::Before));
+                if was_non_empty && start >= end {
+                    continue;
+                }
                 diag.range = start..end.max(start);
                 mapped.push(diag);
             }
@@ -163,7 +201,7 @@ impl StateField for LintField {
         // 2. Re-run synchronous LintSourceFacet providers on doc change, reconfiguration, or ForceLint.
         let force = tr.effects().iter().any(|e| e.is::<ForceLint>());
         if tr.doc_changed() || tr.reconfigured() || force {
-            let sources = tr.start_state().facet::<LintSourceFacet>();
+            let sources = tr.facet::<LintSourceFacet>();
             value.pulled = run_sources(&sources, doc);
             dirty = true;
         }
@@ -247,7 +285,7 @@ pub fn previous_diagnostic_spec(state: &EditorState) -> Option<TransactionSpec> 
     if diags.is_empty() {
         return None;
     }
-    let pos = state.selection().main().head;
+    let pos = state.selection().main().from();
     let target = diags
         .iter()
         .rev()

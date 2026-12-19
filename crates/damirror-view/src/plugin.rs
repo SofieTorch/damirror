@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use damirror_state::{EditorState, Extension, RangeEntry, RangeSet};
+use damirror_state::{EditorState, Extension, Precedence, RangeEntry, RangeSet};
 use gpui::{AnyElement, Context, Hsla};
 
 use crate::decoration::{Decoration, LineStyle};
@@ -130,7 +130,7 @@ impl ViewPlugin for ActiveLinePlugin {
 /// Built purely as a [`ViewPlugin`] emitting `Decoration::Line` — zero hardcoded active-line
 /// logic inside `EditorElement`.
 pub fn highlight_active_line() -> Extension {
-    view_plugin(|_, _| ActiveLinePlugin { custom_color: None })
+    view_plugin(|_, _| ActiveLinePlugin { custom_color: None }).with_precedence(Precedence::Lowest)
 }
 
 /// Like [`highlight_active_line`], overriding the highlight color explicitly.
@@ -138,4 +138,5 @@ pub fn highlight_active_line_color(color: Hsla) -> Extension {
     view_plugin(move |_, _| ActiveLinePlugin {
         custom_color: Some(color),
     })
+    .with_precedence(Precedence::Lowest)
 }

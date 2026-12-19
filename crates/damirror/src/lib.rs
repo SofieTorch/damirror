@@ -27,7 +27,7 @@ pub use damirror_state::{
     facet_of, read_only, tab_size, transaction_extender, transaction_filter,
 };
 pub use damirror_view::{
-    AttachedBlockWidget, BlockPlan, BlockReplacement, ClickAddsSelectionFacet,
+    AttachedBlockWidget, BlockPlan, BlockReplacement, ClearHoverTooltip, ClickAddsSelectionFacet,
     ClickAddsSelectionFn, CommandFn, Decoration, DecorationsFacet, DropHandlerFn,
     DropHandlersFacet, Editor, EditorDropEvent, EditorEvent, EditorPointerEvent, EditorTheme,
     EditorView, Gutter, GutterFacet, GutterHit, GutterMarker, HitTestResult, HoverTooltipFacet,
@@ -35,13 +35,14 @@ pub use damirror_view::{
     KeymapFacet, LaidOutLine, LinePiece, LineProjection, LineStyle, LineVisualRow, LineWrapping,
     MarkStyle, Panel, PanelFacet, PanelPosition, PlaceholderFacet, PointerEventKind,
     PointerHandlerFn, PointerHandlersFacet, RectangularSelectionFacet, RichSegment, RichVisualRow,
-    ScrollPastEndFacet, ThemeFacet, ThemeOverride, TooltipBuilder, TooltipFacet, TooltipSpec,
-    TripleClickBehavior, TripleClickBehaviorFacet, UpdateListenerFacet, ViewPlugin, ViewUpdate,
-    Viewport, VisualRow, Widget, click_adds_selection, click_adds_selection_when, decorations,
-    gutter, highlight_active_line, highlight_active_line_color, hover_tooltip, keymap,
-    line_numbers, line_wrapping, on_editor_drop, on_editor_mouse_down, on_editor_mouse_move,
-    on_editor_mouse_up, panel, placeholder, pointer_handler, rectangular_selection,
-    scroll_past_end, skip_atomic_ranges, skip_atomic_ranges_with, theme, theme_override, tooltip,
+    ScrollPastEndFacet, SetHoverTooltip, ThemeFacet, ThemeOverride, TooltipBuilder, TooltipFacet,
+    TooltipSpec, TripleClickBehavior, TripleClickBehaviorFacet, UpdateListenerFacet, ViewPlugin,
+    ViewUpdate, Viewport, VisualRow, Widget, clear_hover_tooltip_spec, click_adds_selection,
+    click_adds_selection_when, decorations, gutter, highlight_active_line,
+    highlight_active_line_color, hover_tooltip, keymap, line_numbers, line_wrapping,
+    on_editor_drop, on_editor_mouse_down, on_editor_mouse_move, on_editor_mouse_up, panel,
+    placeholder, pointer_handler, rectangular_selection, scroll_past_end, set_hover_tooltip_spec,
+    skip_atomic_ranges, skip_atomic_ranges_with, theme, theme_override, tooltip,
     triple_click_behavior, update_listener, view_plugin,
 };
 
@@ -62,8 +63,9 @@ pub use damirror_commands::{
 pub use damirror_autocomplete::{
     ActiveCompletion, CloseCompletion, CompletionContext, CompletionField, CompletionKind,
     CompletionOption, CompletionResult, CompletionSource, CompletionSourceFacet, CompletionState,
-    MoveCompletionSelection, SetCompletionSelection, StartCompletion, accept_completion_spec,
-    autocomplete as autocomplete_ext, autocomplete_keymap, completion_source, completion_source_fn,
+    MoveCompletionSelection, SetCompletionSelection, SetCompletions, StartCompletion,
+    accept_completion_spec, autocomplete as autocomplete_ext, autocomplete_keymap,
+    completion_source, completion_source_fn, set_completions_spec,
 };
 
 #[cfg(feature = "search")]
@@ -76,15 +78,16 @@ pub use damirror_search::{
 
 #[cfg(feature = "language")]
 pub use damirror_language::{
-    BracketMatch, DefaultFoldService, DefaultIndentService, FoldAll, FoldAtLine, FoldField,
-    FoldRange, FoldService, FoldServiceFacet, FoldSpan, FoldState, HighlightStyle,
-    HighlightStyleFacet, HighlightTag, IndentService, IndentServiceFacet, NodeId, RustTokenizer,
-    SyntaxField, SyntaxNode, SyntaxProvider, SyntaxTree, SyntaxTreeBuilder, SyntaxTreeField,
-    ToggleFoldAtLine, Token, TypstTokenizer, UnfoldAll, UnfoldAtLine, auto_indent,
-    bracket_matching, close_brackets, code_folding, default_fold_service, find_matching_bracket,
-    fold_all, fold_code, fold_field, fold_gutter, fold_keymap, fold_service, foldable_range,
-    get_indentation, highlight_style, indent_line_spec, indent_service, indent_service_fn,
-    language as language_ext, language_fn, rust_language, syntax_tree, typst_language, unfold_all,
+    BracketMatch, ClearSyntax, DefaultFoldService, DefaultIndentService, FoldAll, FoldAtLine,
+    FoldField, FoldRange, FoldService, FoldServiceFacet, FoldSpan, FoldState, HighlightStyle,
+    HighlightStyleFacet, HighlightTag, IndentContext, IndentService, IndentServiceFacet, NodeId,
+    ParseOutput, RustTokenizer, SetSyntax, SyntaxField, SyntaxNode, SyntaxProvider,
+    SyntaxProviderFacet, SyntaxTree, SyntaxTreeBuilder, SyntaxTreeField, ToggleFoldAtLine, Token,
+    TypstTokenizer, UnfoldAll, UnfoldAtLine, async_language, auto_indent, bracket_matching,
+    close_brackets, code_folding, default_fold_service, find_matching_bracket, fold_all, fold_code,
+    fold_field, fold_gutter, fold_keymap, fold_service, foldable_range, get_indentation,
+    highlight_style, indent_line_spec, indent_service, indent_service_fn, language as language_ext,
+    language_fn, rust_language, set_syntax_spec, syntax_tree, typst_language, unfold_all,
     unfold_code,
 };
 
@@ -119,3 +122,13 @@ pub fn basic_setup() -> Extension {
     )
         .into_extension()
 }
+
+#[cfg(all(
+    doctest,
+    feature = "commands",
+    feature = "language",
+    feature = "lint",
+    feature = "search"
+))]
+#[doc = include_str!("../../../README.md")]
+mod readme_doctests {}

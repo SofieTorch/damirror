@@ -8,6 +8,7 @@
 //!   scrollbar, and floating tooltips from that exact snapshot during `paint`.
 
 use std::panic::Location;
+use std::sync::Arc;
 
 use damirror_state::{Affinity, EditorState};
 use gpui::{
@@ -47,7 +48,7 @@ struct PreparedGutterCell {
 }
 
 pub struct EditorPrepaintState {
-    snapshot: LayoutSnapshot,
+    snapshot: Arc<LayoutSnapshot>,
     state: EditorState,
     focus_handle: FocusHandle,
     caret_visible: bool,
@@ -169,6 +170,7 @@ impl Element for EditorElement {
             mut scroll_y,
             was_scrolling_into_view,
             hover_pos,
+            pushed_hover_tooltip,
         ) = self.view.update(cx, |view, _cx| {
             let theme = view.state.facet::<ThemeFacet>();
             if view.height_map.len() != view.state.doc().len_lines().max(1) {
@@ -189,6 +191,7 @@ impl Element for EditorElement {
                 view.scroll_y,
                 was_pending,
                 view.hover_pos,
+                view.pushed_hover_tooltip.clone(),
             )
         });
 
@@ -268,9 +271,14 @@ impl Element for EditorElement {
             None
         };
 
+        let mut first_drawn_line: Option<usize> = None;
+        let mut last_drawn_line: Option<usize> = None;
+
         while line_idx < line_count && cur_y < viewport_bottom {
             // Case 1: Line range replaced by a block widget (or folded with `widget: None`).
             if let Some(rep) = block_plan.replacement_at_line(line_idx) {
+                first_drawn_line.get_or_insert(rep.start_line);
+                last_drawn_line = Some(rep.end_line);
                 let mut rep_height = px(0.0);
                 if let Some(widget) = &rep.widget {
                     let mut elem = widget.to_element(&state, &self.view, window, cx);
@@ -419,10 +427,7 @@ impl Element for EditorElement {
                     gutter_hits.push(GutterHit {
                         gutter_index: g_idx,
                         line_info,
-                        bounds: Bounds::new(
-                            point(col_x, origin.y + row0.y_local_top),
-                            size(col_w, row0.height),
-                        ),
+                        bounds: Bounds::new(point(col_x, origin.y), size(col_w, line_h)),
                     });
                     if let Some(marker) = g.marker(&state, line_info, is_active, &theme) {
                         prepare_gutter_marker(
@@ -445,6 +450,8 @@ impl Element for EditorElement {
                 }
             }
 
+            first_drawn_line.get_or_insert(line_idx);
+            last_drawn_line = Some(line_idx);
             visible_lines.push(VisibleLine {
                 line_info,
                 origin,
@@ -482,12 +489,14 @@ impl Element for EditorElement {
         }
 
         let viewport =
-            if let (Some(first), Some(last)) = (visible_lines.first(), visible_lines.last()) {
+            if let (Some(first_idx), Some(last_idx)) = (first_drawn_line, last_drawn_line) {
+                let first_info = doc.line_info(first_idx);
+                let last_info = doc.line_info(last_idx);
                 Viewport {
-                    from: first.line_info.from,
-                    to: last.line_info.to_with_newline,
-                    first_line: first.line_info.index,
-                    last_line_excl: last.line_info.index + 1,
+                    from: first_info.from,
+                    to: last_info.to_with_newline,
+                    first_line: first_idx,
+                    last_line_excl: last_idx + 1,
                 }
             } else {
                 Viewport::default()
@@ -515,6 +524,9 @@ impl Element for EditorElement {
                     all_tooltips.push(spec);
                 }
             }
+        }
+        if let Some(pushed) = pushed_hover_tooltip {
+            all_tooltips.push(pushed);
         }
         for tip in &all_tooltips {
             if let Some(anchor) =
@@ -578,12 +590,14 @@ impl Element for EditorElement {
             None
         };
 
+        let snapshot = Arc::new(snapshot);
+
         let total_content_height = self.view.update(cx, |view, cx| {
             let mut any_height_changed = false;
             for (idx, h) in measured_heights {
                 any_height_changed |= view.height_map.set_height(idx, h);
             }
-            view.layout_snapshot = Some(snapshot.clone());
+            view.layout_snapshot = Some(Arc::clone(&snapshot));
             view.update_viewport(viewport, cx);
             if was_scrolling_into_view && any_height_changed {
                 let before = view.scroll_y;

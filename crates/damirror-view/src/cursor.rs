@@ -15,7 +15,9 @@ use damirror_state::{
 use gpui::{Window, px};
 
 use crate::decoration::{Decoration, DecorationsFacet};
-use crate::display_map::{LineProjection, collect_inline_decorations};
+use crate::display_map::{
+    BlockPlan, LineProjection, collect_inline_decorations, skip_atomic_ranges_with,
+};
 use crate::layout::{LaidOutLine, LayoutSnapshot, collect_line_decorations, shape_line_auto};
 use crate::theme::{LineWrapping, ThemeFacet};
 
@@ -138,6 +140,7 @@ pub fn move_vertically_spec_with_decorations(
     let steps = row_steps.max(1);
     let doc = state.doc();
     let line_count = doc.len_lines();
+    let block_plan = BlockPlan::build(doc, decorations);
 
     let new_ranges: Vec<SelectionRange> = state
         .selection()
@@ -168,7 +171,8 @@ pub fn move_vertically_spec_with_decorations(
                 start_laid.x_for_local_offset_in_row(start_sub_row, start_local)
             });
 
-            // Step structurally through visual rows (`sub_row` within line, then adjacent lines).
+            // Step structurally through visual rows (`sub_row` within line, then adjacent lines),
+            // skipping across folded / block-replaced line ranges cleanly.
             let mut cur_line_idx = start_line_idx;
             let mut cur_laid = start_laid;
             let mut cur_sub_row = start_sub_row;
@@ -177,13 +181,60 @@ pub fn move_vertically_spec_with_decorations(
 
             while remaining > 0 {
                 if down {
+                    if let Some(rep) = block_plan.replacement_at_line(cur_line_idx) {
+                        if rep.end_line + 1 < line_count {
+                            cur_line_idx = rep.end_line + 1;
+                            cur_laid = line_layout_for_index(
+                                state,
+                                snapshot,
+                                decorations,
+                                cur_line_idx,
+                                window,
+                            );
+                            cur_sub_row = 0;
+                            remaining -= 1;
+                        } else {
+                            hit_doc_boundary = true;
+                            break;
+                        }
+                        continue;
+                    }
                     let max_sub = cur_laid.visual_row_count().saturating_sub(1);
                     if cur_sub_row < max_sub {
                         let advance = remaining.min(max_sub - cur_sub_row);
                         cur_sub_row += advance;
                         remaining -= advance;
                     } else if cur_line_idx + 1 < line_count {
-                        cur_line_idx += 1;
+                        let mut next_line = cur_line_idx + 1;
+                        if let Some(rep) = block_plan.replacement_at_line(next_line)
+                            && next_line > rep.start_line
+                        {
+                            next_line = rep.end_line + 1;
+                        }
+                        if next_line < line_count {
+                            cur_line_idx = next_line;
+                            cur_laid = line_layout_for_index(
+                                state,
+                                snapshot,
+                                decorations,
+                                cur_line_idx,
+                                window,
+                            );
+                            cur_sub_row = 0;
+                            remaining -= 1;
+                        } else {
+                            hit_doc_boundary = true;
+                            break;
+                        }
+                    } else {
+                        hit_doc_boundary = true;
+                        break;
+                    }
+                } else {
+                    if let Some(rep) = block_plan.replacement_at_line(cur_line_idx)
+                        && cur_line_idx > rep.start_line
+                    {
+                        cur_line_idx = rep.start_line;
                         cur_laid = line_layout_for_index(
                             state,
                             snapshot,
@@ -193,23 +244,35 @@ pub fn move_vertically_spec_with_decorations(
                         );
                         cur_sub_row = 0;
                         remaining -= 1;
+                        continue;
+                    }
+                    if cur_sub_row > 0 && block_plan.replacement_at_line(cur_line_idx).is_none() {
+                        let advance = remaining.min(cur_sub_row);
+                        cur_sub_row -= advance;
+                        remaining -= advance;
+                    } else if cur_line_idx > 0 {
+                        let mut prev_line = cur_line_idx - 1;
+                        if let Some(rep) = block_plan.replacement_at_line(prev_line) {
+                            prev_line = rep.start_line;
+                        }
+                        cur_line_idx = prev_line;
+                        cur_laid = line_layout_for_index(
+                            state,
+                            snapshot,
+                            decorations,
+                            cur_line_idx,
+                            window,
+                        );
+                        cur_sub_row = if block_plan.replacement_at_line(cur_line_idx).is_some() {
+                            0
+                        } else {
+                            cur_laid.visual_row_count().saturating_sub(1)
+                        };
+                        remaining -= 1;
                     } else {
                         hit_doc_boundary = true;
                         break;
                     }
-                } else if cur_sub_row > 0 {
-                    let advance = remaining.min(cur_sub_row);
-                    cur_sub_row -= advance;
-                    remaining -= advance;
-                } else if cur_line_idx > 0 {
-                    cur_line_idx -= 1;
-                    cur_laid =
-                        line_layout_for_index(state, snapshot, decorations, cur_line_idx, window);
-                    cur_sub_row = cur_laid.visual_row_count().saturating_sub(1);
-                    remaining -= 1;
-                } else {
-                    hit_doc_boundary = true;
-                    break;
                 }
             }
 
@@ -226,7 +289,12 @@ pub fn move_vertically_spec_with_decorations(
                 let target_info = doc.line_info(cur_line_idx);
                 let (local_byte, affinity) =
                     cur_laid.local_offset_for_x_in_row(cur_sub_row, goal_x, doc, target_info.from);
-                let abs = (target_info.from + local_byte).min(doc.len_bytes());
+                let raw_abs = (target_info.from + local_byte).min(doc.len_bytes());
+                let abs = if block_plan.replacement_at_line(cur_line_idx).is_some() {
+                    target_info.from
+                } else {
+                    skip_atomic_ranges_with(state, decorations, start_offset, raw_abs, !down)
+                };
                 (abs, affinity, Some(f32::from(goal_x)))
             };
 
@@ -397,6 +465,7 @@ fn char_class(c: char) -> CharClass {
 
 /// Computes the byte range of the word/token under `offset` (used for double-click selection).
 pub fn word_range_at(doc: &Text, offset: usize) -> Range<usize> {
+    let offset = doc.floor_char_boundary(offset.min(doc.len_bytes()));
     let line = doc.line_info_at(offset);
     let text = doc.line_text(line.index);
     if text.is_empty() {
@@ -448,6 +517,7 @@ pub fn line_range_at(doc: &Text, offset: usize) -> Range<usize> {
 
 /// Finds the previous word boundary before `offset`.
 pub fn prev_word_boundary(doc: &Text, offset: usize) -> usize {
+    let offset = doc.floor_char_boundary(offset.min(doc.len_bytes()));
     if offset == 0 {
         return 0;
     }
@@ -484,6 +554,7 @@ pub fn prev_word_boundary(doc: &Text, offset: usize) -> usize {
 /// Finds the next word boundary after `offset`.
 pub fn next_word_boundary(doc: &Text, offset: usize) -> usize {
     let len = doc.len_bytes();
+    let offset = doc.floor_char_boundary(offset.min(len));
     if offset >= len {
         return len;
     }

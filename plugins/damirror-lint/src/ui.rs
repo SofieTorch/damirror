@@ -78,13 +78,17 @@ impl ViewPlugin for LintDecorationsPlugin {
         _is_focused: bool,
     ) -> Option<RangeSet<Decoration>> {
         let lint_state = state.try_field::<LintField>()?;
-        let diags = lint_state.diagnostics();
-        if diags.is_empty() {
+        if lint_state.diagnostics().is_empty() {
             return None;
         }
         let doc = state.doc();
         let is_dark = state.facet::<ThemeFacet>().background.l < 0.5;
         let has_viewport = viewport.to > viewport.from;
+        let diags = if has_viewport {
+            lint_state.candidates_in(viewport.from..viewport.to)
+        } else {
+            lint_state.diagnostics()
+        };
 
         let mut entries = Vec::new();
         for diag in diags {

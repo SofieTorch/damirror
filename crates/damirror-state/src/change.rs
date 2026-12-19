@@ -175,12 +175,21 @@ impl ChangeDesc {
         let mut old_pos = 0usize;
         let mut new_pos = 0usize;
 
-        for &(old_len, ins_opt) in self.sections.iter() {
+        for (idx, &(old_len, ins_opt)) in self.sections.iter().enumerate() {
             match ins_opt {
                 None => {
                     // Retain(old_len)
                     let next_old = old_pos + old_len;
-                    if pos < next_old || (pos == next_old && assoc == Assoc::Before) {
+                    if pos < next_old {
+                        return Some(new_pos + (pos - old_pos));
+                    }
+                    if pos == next_old && assoc == Assoc::Before {
+                        if matches!(mode, MapMode::TrackAfter)
+                            && let Some(&(next_del, Some(_))) = self.sections.get(idx + 1)
+                            && next_del > 0
+                        {
+                            return None;
+                        }
                         return Some(new_pos + (pos - old_pos));
                     }
                     old_pos = next_old;
@@ -255,6 +264,145 @@ impl ChangeDesc {
                 }
             }
         }
+    }
+
+    /// Builds a prefix-indexed lookup table over this `ChangeDesc` so bulk mapping
+    /// (such as [`RangeSet::map`](crate::RangeSet::map)) runs in `O(N + C)` / `O(N log C)`
+    /// instead of `O(N * C)`.
+    pub(crate) fn build_map_table(&self) -> ChangeDescTable {
+        let mut rows = Vec::with_capacity(self.sections.len());
+        let mut old_pos = 0usize;
+        let mut new_pos = 0usize;
+        for &(old_len, ins_opt) in self.sections.iter() {
+            let next_old = old_pos + old_len;
+            rows.push(ChangeSectionRow {
+                old_start: old_pos,
+                old_end: next_old,
+                new_start: new_pos,
+                ins_opt,
+            });
+            old_pos = next_old;
+            new_pos += ins_opt.unwrap_or(old_len);
+        }
+        ChangeDescTable {
+            rows,
+            len_before: self.len_before,
+            len_after: self.len_after,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ChangeSectionRow {
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    ins_opt: Option<usize>,
+}
+
+/// Precomputed prefix-offset table for fast monotonic / binary-search position mapping.
+pub(crate) struct ChangeDescTable {
+    rows: Vec<ChangeSectionRow>,
+    len_before: usize,
+    len_after: usize,
+}
+
+impl ChangeDescTable {
+    /// Maps `pos` starting from monotonic cursor `hint` (`O(1)` amortized for sorted positions).
+    pub(crate) fn map_pos_monotonic(
+        &self,
+        hint: &mut usize,
+        pos: usize,
+        assoc: Assoc,
+        mode: MapMode,
+    ) -> Option<usize> {
+        let pos = pos.min(self.len_before);
+        let len = self.rows.len();
+        while *hint < len && self.rows[*hint].old_end < pos {
+            *hint += 1;
+        }
+        self.map_from_idx(*hint, pos, assoc, mode)
+    }
+
+    /// Maps `pos >= rows[min_idx].old_start` using `O(1)` fast path + `O(log C)` binary search.
+    pub(crate) fn map_pos_from(
+        &self,
+        min_idx: usize,
+        pos: usize,
+        assoc: Assoc,
+        mode: MapMode,
+    ) -> Option<usize> {
+        let pos = pos.min(self.len_before);
+        let len = self.rows.len();
+        if min_idx < len && pos <= self.rows[min_idx].old_end {
+            return self.map_from_idx(min_idx, pos, assoc, mode);
+        }
+        let start = min_idx.min(len);
+        let rel = self.rows[start..].partition_point(|r| r.old_end < pos);
+        self.map_from_idx(start + rel, pos, assoc, mode)
+    }
+
+    fn map_from_idx(
+        &self,
+        start_idx: usize,
+        pos: usize,
+        assoc: Assoc,
+        mode: MapMode,
+    ) -> Option<usize> {
+        for idx in start_idx..self.rows.len() {
+            let row = self.rows[idx];
+            match row.ins_opt {
+                None => {
+                    if pos < row.old_end {
+                        return Some(row.new_start + (pos - row.old_start));
+                    }
+                    if pos == row.old_end && assoc == Assoc::Before {
+                        if matches!(mode, MapMode::TrackAfter)
+                            && let Some(next) = self.rows.get(idx + 1)
+                            && next.ins_opt.is_some()
+                            && next.old_end > next.old_start
+                        {
+                            return None;
+                        }
+                        return Some(row.new_start + (pos - row.old_start));
+                    }
+                }
+                Some(ins_len) => {
+                    let old_len = row.old_end - row.old_start;
+                    if pos < row.old_end {
+                        if old_len > 0 {
+                            match mode {
+                                MapMode::Simple => {}
+                                MapMode::TrackDel | MapMode::TrackBefore => {
+                                    if pos > row.old_start {
+                                        return None;
+                                    }
+                                }
+                                MapMode::TrackAfter => return None,
+                            }
+                        }
+                        return Some(match assoc {
+                            Assoc::Before => row.new_start,
+                            Assoc::After => row.new_start + ins_len,
+                        });
+                    }
+                    if pos == row.old_end {
+                        if old_len == 0 {
+                            return Some(match assoc {
+                                Assoc::Before => row.new_start,
+                                Assoc::After => row.new_start + ins_len,
+                            });
+                        } else {
+                            if matches!(mode, MapMode::TrackBefore) {
+                                return None;
+                            }
+                            return Some(row.new_start + ins_len);
+                        }
+                    }
+                }
+            }
+        }
+        Some(self.len_after)
     }
 }
 
@@ -629,6 +777,9 @@ impl ChangeSet {
                 ) => {
                     let a_rem = a_ins.len() - a_off;
                     let take = a_rem.min(b_rem);
+                    if !a_ins.is_char_boundary(a_off) {
+                        return Err(ChangeError::NotCharBoundary { offset: a_off });
+                    }
                     if !a_ins.is_char_boundary(a_off + take) {
                         return Err(ChangeError::NotCharBoundary {
                             offset: a_off + take,
@@ -663,6 +814,14 @@ impl ChangeSet {
                 ) => {
                     let a_rem = a_ins.len() - a_off;
                     let take = a_rem.min(b_del);
+                    if !a_ins.is_char_boundary(a_off) {
+                        return Err(ChangeError::NotCharBoundary { offset: a_off });
+                    }
+                    if !a_ins.is_char_boundary(a_off + take) {
+                        return Err(ChangeError::NotCharBoundary {
+                            offset: a_off + take,
+                        });
+                    }
                     let emit_ins = if b_del == take { b_ins } else { "" };
                     builder.replace(a_del, emit_ins);
                     cur_a = if a_rem > take {

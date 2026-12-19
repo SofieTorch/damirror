@@ -3,7 +3,7 @@
 //!
 //! Built **100% on public `damirror-state`, `damirror-view`, and `damirror-commands` APIs**:
 //! - [`SearchField`]: tracks query, replace text, case/whole-word options, and all matches.
-//! - [`DecorationsFacet`]: highlights every match and the
+//! - [`ViewPlugin::decorations`]: highlights visible matches and the
 //!   active match via `Decoration::Mark`.
 //! - [`ViewPlugin::panel`]: docks an interactive Find &
 //!   Replace bar whose text boxes dogfood single-line [`EditorView`] instances (with full
@@ -20,9 +20,9 @@ use damirror_state::{
     TransactionSpec, UserEvent, transaction_filter,
 };
 use damirror_view::{
-    Decoration, DecorationsFacet, Editor, EditorTheme, EditorView, KeyBinding, MarkStyle,
-    PanelPosition, ThemeFacet, ThemeOverride, ViewPlugin, ViewUpdate, Viewport, cursor, keymap,
-    line_wrapping, placeholder, theme_override, view_plugin,
+    Decoration, Editor, EditorTheme, EditorView, KeyBinding, MarkStyle, PanelPosition, ThemeFacet,
+    ThemeOverride, ViewPlugin, ViewUpdate, Viewport, cursor, keymap, line_wrapping, placeholder,
+    theme_override, view_plugin,
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
@@ -146,17 +146,19 @@ impl StateField for SearchField {
         if value.open && !value.matches.is_empty() {
             let main = tr.new_selection().main();
             let sel_range = main.as_range();
-            value.active_match = value
+            let exact_idx = value
                 .matches
-                .iter()
-                .position(|m| *m == sel_range)
-                .or_else(|| {
-                    value
-                        .matches
-                        .iter()
-                        .position(|m| m.start >= main.head)
-                        .or(Some(0))
-                });
+                .binary_search_by_key(&sel_range.start, |m| m.start)
+                .ok()
+                .filter(|&i| value.matches[i] == sel_range);
+            value.active_match = exact_idx.or_else(|| {
+                let next = value.matches.partition_point(|m| m.start < main.head);
+                if next < value.matches.len() {
+                    Some(next)
+                } else {
+                    Some(0)
+                }
+            });
         } else {
             value.active_match = None;
         }
@@ -165,12 +167,12 @@ impl StateField for SearchField {
     }
 }
 
-/// Finds all non-overlapping UTF-8 byte ranges matching `query` in `doc`.
-pub fn find_all_matches(doc: &Text, query: &SearchQuery) -> Vec<Range<usize>> {
+/// Finds all non-overlapping UTF-8 byte ranges matching `query` inside `hay`, shifting
+/// every returned range by `base_offset`.
+fn find_matches_in_str(hay: &str, base_offset: usize, query: &SearchQuery) -> Vec<Range<usize>> {
     if query.query.is_empty() {
         return Vec::new();
     }
-    let hay = doc.to_string();
     let mut matches = Vec::new();
 
     if query.case_sensitive {
@@ -179,13 +181,43 @@ pub fn find_all_matches(doc: &Text, query: &SearchQuery) -> Vec<Range<usize>> {
         while let Some(rel) = hay[offset..].find(needle) {
             let start = offset + rel;
             let end = start + needle.len();
-            if !query.whole_word || is_whole_word(&hay, start, end) {
-                matches.push(start..end);
+            if !query.whole_word || is_whole_word(hay, start, end) {
+                matches.push((base_offset + start)..(base_offset + end));
+                offset = end;
+            } else {
+                let step = hay[start..].chars().next().map_or(1, char::len_utf8);
+                offset = start + step;
             }
-            offset = end;
+        }
+    } else if query.query.is_ascii() {
+        // Fast ASCII case-insensitive scan directly over UTF-8 bytes (zero `Vec<char>` allocation).
+        let needle_lower: Vec<u8> = query
+            .query
+            .bytes()
+            .map(|b| b.to_ascii_lowercase())
+            .collect();
+        let nlen = needle_lower.len();
+        let first = needle_lower[0];
+        let hbytes = hay.as_bytes();
+        let mut i = 0usize;
+        while i + nlen <= hbytes.len() {
+            if hbytes[i].to_ascii_lowercase() == first
+                && hbytes[i..i + nlen]
+                    .iter()
+                    .zip(needle_lower.iter())
+                    .all(|(&hb, &nb)| hb.to_ascii_lowercase() == nb)
+            {
+                let end = i + nlen;
+                if !query.whole_word || is_whole_word(hay, i, end) {
+                    matches.push((base_offset + i)..(base_offset + end));
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
         }
     } else {
-        // Case-insensitive UTF-8 scan preserving exact original byte offsets in `hay`.
+        // General Unicode case-insensitive scan preserving exact original byte offsets in `hay`.
         let needle_chars: Vec<char> = query.query.chars().flat_map(char::to_lowercase).collect();
         if needle_chars.is_empty() {
             return Vec::new();
@@ -221,8 +253,8 @@ pub fn find_all_matches(doc: &Text, query: &SearchQuery) -> Vec<Range<usize>> {
                 j += 1;
             }
 
-            if ok && (!query.whole_word || is_whole_word(&hay, start_byte, end_byte)) {
-                matches.push(start_byte..end_byte);
+            if ok && (!query.whole_word || is_whole_word(hay, start_byte, end_byte)) {
+                matches.push((base_offset + start_byte)..(base_offset + end_byte));
                 i = j;
             } else {
                 i += 1;
@@ -231,6 +263,15 @@ pub fn find_all_matches(doc: &Text, query: &SearchQuery) -> Vec<Range<usize>> {
     }
 
     matches
+}
+
+/// Finds all non-overlapping UTF-8 byte ranges matching `query` in `doc`.
+pub fn find_all_matches(doc: &Text, query: &SearchQuery) -> Vec<Range<usize>> {
+    if query.query.is_empty() {
+        return Vec::new();
+    }
+    let hay = doc.to_string();
+    find_matches_in_str(&hay, 0, query)
 }
 
 fn is_word_char(c: char) -> bool {
@@ -306,7 +347,7 @@ pub fn replace_next_spec(state: &EditorState) -> Option<TransactionSpec> {
             TransactionSpec::new()
                 .replace(m.clone(), rep)
                 .cursor(new_cursor)
-                .user_event(UserEvent::input_type())
+                .user_event(UserEvent::new_static("input.replace"))
                 .scroll_into_view(true),
         )
     } else {
@@ -329,7 +370,7 @@ pub fn replace_all_spec(state: &EditorState) -> Option<TransactionSpec> {
     Some(
         TransactionSpec::new()
             .changes(changes)
-            .user_event(UserEvent::input_type())
+            .user_event(UserEvent::new_static("input.replace"))
             .scroll_into_view(true),
     )
 }
@@ -461,7 +502,7 @@ pub fn search_keymap() -> Extension {
 /// Rejection filter turning any `EditorView` into a clean single-line text input.
 fn single_line_filter() -> Extension {
     transaction_filter(|tr| {
-        if tr.doc_changed() && tr.new_doc().to_string().contains('\n') {
+        if tr.doc_changed() && tr.new_doc().to_string().contains(['\n', '\r']) {
             FilterResult::Reject
         } else {
             FilterResult::Allow
@@ -558,6 +599,7 @@ impl SearchBarView {
             .line_height(px(20.0))
             .padding(px(6.0), px(3.0));
 
+        let bar_entity_for_find_tab = cx.entity().downgrade();
         let find_state = EditorState::create(
             self.host
                 .read(cx)
@@ -577,6 +619,17 @@ impl SearchBarView {
                     is_replace: false,
                 }),
                 keymap([
+                    KeyBinding::new("Tab", move |_, window, cx| {
+                        if let Some(bar) = bar_entity_for_find_tab.upgrade()
+                            && let Some(rep) = bar.read(cx).replace_input.clone()
+                        {
+                            let fh = rep.read(cx).focus_handle().clone();
+                            window.focus(&fh, cx);
+                        }
+                        true
+                    }),
+                    KeyBinding::new("Shift-Tab", |_, _, _| true),
+                    KeyBinding::new("Mod-/", |_, _, _| true),
                     KeyBinding::new("Enter", move |_, _, cx| {
                         host_for_find_keys.update(cx, |v, cx| {
                             if let Some(spec) = find_next_spec(v.state()) {
@@ -611,6 +664,7 @@ impl SearchBarView {
         let host_for_rep_sync = self.host.clone();
         let host_for_rep_enter = self.host.clone();
         let host_for_rep_esc = self.host.clone();
+        let find_for_rep_shift_tab = find_entity.clone();
         let rep_state = EditorState::create(
             self.host
                 .read(cx)
@@ -630,6 +684,13 @@ impl SearchBarView {
                     is_replace: true,
                 }),
                 keymap([
+                    KeyBinding::new("Tab", |_, _, _| true),
+                    KeyBinding::new("Shift-Tab", move |_, window, cx| {
+                        let fh = find_for_rep_shift_tab.read(cx).focus_handle().clone();
+                        window.focus(&fh, cx);
+                        true
+                    }),
+                    KeyBinding::new("Mod-/", |_, _, _| true),
                     KeyBinding::new("Enter", move |_, _, cx| {
                         host_for_rep_enter.update(cx, |v, cx| {
                             if let Some(spec) = replace_next_spec(v.state()) {
@@ -749,6 +810,11 @@ impl Render for SearchBarView {
             .border_color(border)
             .text_size(px(12.0))
             .text_color(fg)
+            // Keep all unhandled shortcuts and IME events inside the search panel so they
+            // never bubble up into the parent host `EditorView`.
+            .on_key_down(|_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()
@@ -932,6 +998,47 @@ impl SearchPanelPlugin {
     }
 }
 
+fn search_decorations_for_viewport(
+    search_state: &SearchState,
+    viewport: Viewport,
+) -> Option<RangeSet<Decoration>> {
+    if !search_state.open || search_state.matches.is_empty() {
+        return None;
+    }
+    let match_bg = rgba(0xf9e2af44).into();
+    let active_bg = rgba(0xfab38788).into();
+    let has_viewport = viewport.to > viewport.from;
+    let start_idx = if has_viewport {
+        search_state
+            .matches
+            .partition_point(|m| m.end < viewport.from)
+    } else {
+        0
+    };
+    let mut entries = Vec::new();
+    for (rel_idx, r) in search_state.matches[start_idx..].iter().enumerate() {
+        if has_viewport && r.start > viewport.to {
+            break;
+        }
+        let idx = start_idx + rel_idx;
+        let bg = if search_state.active_match == Some(idx) {
+            active_bg
+        } else {
+            match_bg
+        };
+        entries.push(RangeEntry::new(
+            r.start,
+            r.end,
+            Decoration::Mark(MarkStyle::default().with_background(bg)),
+        ));
+    }
+    if entries.is_empty() {
+        None
+    } else {
+        Some(RangeSet::of(entries))
+    }
+}
+
 impl ViewPlugin for SearchPanelPlugin {
     fn update(&mut self, update: &ViewUpdate, _viewport: Viewport, cx: &mut Context<EditorView>) {
         let now_open = update
@@ -960,6 +1067,16 @@ impl ViewPlugin for SearchPanelPlugin {
         }
     }
 
+    fn decorations(
+        &self,
+        state: &EditorState,
+        viewport: Viewport,
+        _is_focused: bool,
+    ) -> Option<RangeSet<Decoration>> {
+        let search_state = state.try_field::<SearchField>()?;
+        search_decorations_for_viewport(search_state, viewport)
+    }
+
     fn panel(&self) -> Option<(PanelPosition, AnyElement)> {
         if self.open {
             Some((PanelPosition::Top, self.bar.clone().into_any_element()))
@@ -970,38 +1087,12 @@ impl ViewPlugin for SearchPanelPlugin {
 }
 
 /// Complete Find & Replace + multi-cursor `Mod-d` search extension:
-/// - [`SearchField`] with dynamic [`DecorationsFacet`] match highlights
-/// - Docked interactive `SearchBarView` via [`ViewPlugin::panel`]
+/// - [`SearchField`] tracking open state, query, and sorted match ranges
+/// - Docked interactive `SearchBarView` and viewport-sliced match highlights via [`ViewPlugin`]
 /// - [`search_keymap()`] (`Mod-f`, `Mod-g`, `Mod-Shift-g`, `Mod-d`, `Escape`)
 pub fn search() -> Extension {
-    let field_ext = StateFieldExt::new(SearchField).provide::<DecorationsFacet>(|search_state| {
-        if !search_state.open || search_state.matches.is_empty() {
-            return RangeSet::empty();
-        }
-        let match_bg = rgba(0xf9e2af44).into();
-        let active_bg = rgba(0xfab38788).into();
-        let entries = search_state
-            .matches
-            .iter()
-            .enumerate()
-            .map(|(idx, r)| {
-                let bg = if search_state.active_match == Some(idx) {
-                    active_bg
-                } else {
-                    match_bg
-                };
-                RangeEntry::new(
-                    r.start,
-                    r.end,
-                    Decoration::Mark(MarkStyle::default().with_background(bg)),
-                )
-            })
-            .collect::<Vec<_>>();
-        RangeSet::of(entries)
-    });
-
     (
-        field_ext,
+        StateFieldExt::new(SearchField),
         view_plugin(SearchPanelPlugin::new),
         search_keymap(),
     )
@@ -1029,7 +1120,8 @@ impl ViewPlugin for SelectionMatchesPlugin {
             return None;
         }
         let sel_range = main.as_range();
-        let needle = state.doc().slice_str(sel_range.clone()).into_owned();
+        let doc = state.doc();
+        let needle = doc.slice_str(sel_range.clone()).into_owned();
         if needle.len() < 2
             || needle.len() > 120
             || needle.contains('\n')
@@ -1039,13 +1131,25 @@ impl ViewPlugin for SelectionMatchesPlugin {
         }
 
         let whole_word = needle.chars().all(is_word_char);
-        let query = SearchQuery::new(needle)
+        let query = SearchQuery::new(needle.clone())
             .case_sensitive(true)
             .whole_word(whole_word);
-        let matches = find_all_matches(state.doc(), &query);
-        if matches.len() <= 1 {
-            return None;
-        }
+
+        let has_viewport = viewport.to > viewport.from;
+        let matches = if has_viewport {
+            // Slice only the visible viewport (+ small padding for whole-word boundary checks)
+            // instead of allocating and scanning the entire document on every frame.
+            let pad = needle.len() + 8;
+            let slice_from = doc.floor_char_boundary(viewport.from.saturating_sub(pad));
+            let mut slice_to = (viewport.to + pad).min(doc.len_bytes());
+            while slice_to < doc.len_bytes() && !doc.is_char_boundary(slice_to) {
+                slice_to += 1;
+            }
+            let slice = doc.slice_str(slice_from..slice_to);
+            find_matches_in_str(&slice, slice_from, &query)
+        } else {
+            find_all_matches(doc, &query)
+        };
 
         let is_dark = state.facet::<ThemeFacet>().background.l < 0.5;
         let bg = if is_dark {
@@ -1053,7 +1157,6 @@ impl ViewPlugin for SelectionMatchesPlugin {
         } else {
             rgba(0x0969da1e).into()
         };
-        let has_viewport = viewport.to > viewport.from;
 
         let mut entries = Vec::new();
         for m in matches {
@@ -1121,8 +1224,22 @@ mod tests {
             state.field::<SearchField>().matches,
             vec![0..3, 8..11, 16..19]
         );
-        // Match decorations should be active automatically via DecorationsFacet!
-        assert_eq!(state.facet::<DecorationsFacet>()[0].len(), 3);
+        // Match decorations should be viewport-sliced cleanly via SearchPanelPlugin!
+        let all_decs =
+            search_decorations_for_viewport(state.field::<SearchField>(), Viewport::default())
+                .unwrap();
+        assert_eq!(all_decs.len(), 3);
+        let sliced = search_decorations_for_viewport(
+            state.field::<SearchField>(),
+            Viewport {
+                from: 7,
+                to: 12,
+                first_line: 0,
+                last_line_excl: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(sliced.len(), 1);
 
         // Next match moves 0..3 -> 8..11 -> 16..19 -> wraps to 0..3
         let state = state

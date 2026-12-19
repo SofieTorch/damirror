@@ -4,7 +4,6 @@
 //! - `damirror-commands`: `basic_setup()` (editing, navigation, coalescing Undo/Redo)
 //! - `damirror-language`:
 //!   - Live-swappable `rust_language()` / `typst_language()` syntax highlighting via `Compartment`
-//!   - Automatic Catppuccin Mocha (Dark) / GitHub Light syntax palettes
 //!   - `bracket_matching()` highlighting matched `()` / `[]` / `{}` pairs (and red unmatched brackets)
 //!   - `close_brackets()` auto-closing delimiters, skipping over closers, and paired Backspace
 //!   - `code_folding()` clickable `▾`/`▸` gutter chevrons, clickable `⋯ N lines` fold pills, and `Mod+Shift+[` / `]`
@@ -13,19 +12,22 @@
 //!     `F8` / `Shift+F8` navigation, and docked bottom Diagnostics Panel (`Mod+Shift+M`)
 //! - `damirror-autocomplete`: keyword & snippet autocomplete (`Ctrl+Space` or typing identifiers)
 //! - `damirror-search`: docked Find & Replace bar (`Mod+F`) and multi-cursor Select Next (`Mod+D`)
+//!
+//! Native window chrome and toolbar styling live separately in `examples/ui/mod.rs`.
+
+#[path = "ui/mod.rs"]
+mod ui;
 
 use damirror::{
     Compartment, CompletionKind, CompletionOption, CompletionResult, Diagnostic, DiagnosticAction,
-    Editor, EditorEvent, EditorState, EditorTheme, EditorView, FoldAll, FoldField, LintField,
+    Editor, EditorEvent, EditorState, EditorView, FoldAll, FoldField, IntoExtension, LintField,
     OpenSearch, Text, ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, auto_indent,
     autocomplete_ext, basic_setup, bracket_matching, close_brackets, code_folding,
     completion_source_fn, highlight_selection_matches, lint_ext, linter_fn, placeholder,
-    rust_language, scroll_past_end, search_ext, theme_override, typst_language,
+    rust_language, scroll_past_end, search_ext, theme, theme_override, typst_language,
 };
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb,
-    size,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,11 +90,11 @@ pub fn main() {
 "#;
 
 const TYPST_SAMPLE: &str = r##"// damirror-language IDE Demo — Typst Mode
-// Switch between Rust & Typst anytime with the toolbar button!
+// Switch between Rust & Typst anytime with the segmented control!
 
 = Modular Editor Architecture <arch>
 #set page(margin: 24pt)
-#let accent = rgb("#89b4fa")
+#let accent = rgb("#0a84ff")
 
 See @arch for the *four-layer* extension pipeline built in pure Rust.
 Inline math like $sum_(i=1)^n x_i^2 = 42$ and `raw spans` stay sharp at any size.
@@ -254,6 +256,19 @@ fn code_completions() -> damirror::Extension {
     })
 }
 
+fn ide_theme_ext(is_dark: bool) -> damirror::Extension {
+    (
+        theme(ui::native_editor_theme(is_dark)),
+        theme_override(ThemeOverride {
+            font_family: Some("Menlo".into()),
+            font_size: Some(px(14.0)),
+            line_height: Some(px(22.5)),
+            ..Default::default()
+        }),
+    )
+        .into_extension()
+}
+
 pub(crate) struct CodeIdeApp {
     pub(crate) editor: Entity<EditorView>,
     pub(crate) lang_compartment: Compartment,
@@ -266,17 +281,13 @@ impl CodeIdeApp {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lang_compartment = Compartment::new();
         let theme_compartment = Compartment::new();
+        let is_dark = ui::is_system_dark(window);
 
         let state = EditorState::create(
             RUST_SAMPLE,
             (
                 basic_setup(),
-                theme_compartment.of(theme_override(ThemeOverride {
-                    font_family: Some("Menlo".into()),
-                    font_size: Some(px(14.5)),
-                    line_height: Some(px(23.0)),
-                    ..Default::default()
-                })),
+                theme_compartment.of(ide_theme_ext(is_dark)),
                 lang_compartment.of(rust_language()),
                 bracket_matching(),
                 close_brackets(),
@@ -309,7 +320,7 @@ impl CodeIdeApp {
             lang_compartment,
             theme_compartment,
             current_lang: DemoLanguage::Rust,
-            is_dark: true,
+            is_dark,
         }
     }
 
@@ -345,21 +356,9 @@ impl CodeIdeApp {
 
     pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_dark = !self.is_dark;
-        let base = if self.is_dark {
-            EditorTheme::dark()
-        } else {
-            EditorTheme::light()
-        };
-        let ext = (
-            damirror::theme(base),
-            theme_override(ThemeOverride {
-                font_family: Some("Menlo".into()),
-                font_size: Some(px(14.5)),
-                line_height: Some(px(23.0)),
-                ..Default::default()
-            }),
-        );
-        let effect = self.theme_compartment.reconfigure(ext);
+        let effect = self
+            .theme_compartment
+            .reconfigure(ide_theme_ext(self.is_dark));
         self.editor.update(cx, |ed, cx| {
             let _ = ed.dispatch(TransactionSpec::new().raw_effect(effect), cx);
             ed.focus(window, cx);
@@ -402,224 +401,126 @@ impl Render for CodeIdeApp {
             .map(|t| t.len())
             .unwrap_or(0);
 
-        let (chrome_bg, chrome_border, fg, muted, pill_bg, active_bg, active_fg) = if self.is_dark {
-            (
-                rgb(0x181825),
-                rgb(0x313244),
-                rgb(0xcdd6f4),
-                rgb(0x9399b2),
-                rgb(0x262637),
-                rgb(0x89b4fa),
-                rgb(0x11111b),
-            )
+        let p = ui::NativePalette::for_mode(self.is_dark);
+        let rust_active = self.current_lang == DemoLanguage::Rust;
+        let diag_tone = if lint_counts.errors > 0 {
+            ui::Tone::Danger
+        } else if lint_counts.warnings > 0 {
+            ui::Tone::Warning
+        } else if lint_counts.total() > 0 {
+            ui::Tone::Accent
         } else {
-            (
-                rgb(0xf6f8fa),
-                rgb(0xd0d7de),
-                rgb(0x24292f),
-                rgb(0x57606a),
-                rgb(0xeaeef2),
-                rgb(0x0969da),
-                rgb(0xffffff),
-            )
+            ui::Tone::Success
         };
 
-        let rust_active = self.current_lang == DemoLanguage::Rust;
+        let lang_switcher = ui::segmented_control(
+            p,
+            [
+                ui::segment_item(
+                    "lang-rust",
+                    p,
+                    "Rust",
+                    rust_active,
+                    cx.listener(|this, _, w, cx| this.switch_language(DemoLanguage::Rust, w, cx)),
+                ),
+                ui::segment_item(
+                    "lang-typst",
+                    p,
+                    "Typst",
+                    !rust_active,
+                    cx.listener(|this, _, w, cx| this.switch_language(DemoLanguage::Typst, w, cx)),
+                ),
+            ],
+        );
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(chrome_bg)
-            .text_color(fg)
-            // Top IDE toolbar
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(chrome_border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("damirror-language IDE"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(if rust_active { active_bg } else { pill_bg })
-                                    .text_color(if rust_active { active_fg } else { fg })
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.switch_language(DemoLanguage::Rust, window, cx);
-                                        }),
-                                    )
-                                    .child("Rust"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(if !rust_active { active_bg } else { pill_bg })
-                                    .text_color(if !rust_active { active_fg } else { fg })
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.switch_language(DemoLanguage::Typst, window, cx);
-                                        }),
-                                    )
-                                    .child("Typst"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(pill_bg)
-                                    .text_size(px(12.0))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.toggle_fold_all(window, cx);
-                                        }),
-                                    )
-                                    .child(if fold_count > 0 {
-                                        "Expand All"
-                                    } else {
-                                        "Fold All"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(pill_bg)
-                                    .text_size(px(12.0))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _window, cx| {
-                                            this.editor.update(cx, |ed, cx| {
-                                                let _ = ed.dispatch(
-                                                    TransactionSpec::new()
-                                                        .effect(ToggleLintPanel),
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                    )
-                                    .child(format!("Diagnostics ({})", lint_counts.total())),
-                            )
-                            .child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(pill_bg)
-                                    .text_size(px(12.0))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _window, cx| {
-                                            this.editor.update(cx, |ed, cx| {
-                                                let _ = ed.dispatch(
-                                                    TransactionSpec::new()
-                                                        .effect(OpenSearch(None)),
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                    )
-                                    .child("Find (Mod+F)"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(9.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(pill_bg)
-                                    .text_size(px(12.0))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.toggle_theme(window, cx);
-                                        }),
-                                    )
-                                    .child(if self.is_dark { "Light" } else { "Dark" }),
-                            ),
-                    ),
-            )
-            // Main editor
-            .child(div().flex_1().w_full().min_h(px(0.0)).child(Editor::new(&self.editor)))
-            // Status bar
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px(px(14.0))
-                    .py(px(5.0))
-                    .border_t_1()
-                    .border_color(chrome_border)
-                    .text_size(px(11.5))
-                    .text_color(muted)
-                    .child(format!(
-                        "Ln {}, Col {}  •  {} lines  •  {} tokens  •  {} folded  •  {} diagnostics",
-                        line_idx + 1,
-                        col,
-                        doc.len_lines(),
-                        tokens_count,
-                        fold_count,
-                        lint_counts.total()
-                    ))
-                    .child("Mod+Shift+M Diagnostics  •  F8 Next Issue  •  Mod+Shift+[/] Fold  •  Mod+F Search"),
-            )
+        let titlebar = ui::unified_titlebar(
+            p,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(ui::window_title(p, "damirror IDE", None))
+                .child(lang_switcher),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(ui::toolbar_button(
+                    "toggle-fold",
+                    p,
+                    if fold_count > 0 {
+                        "Expand All"
+                    } else {
+                        "Fold All"
+                    },
+                    cx.listener(|this, _, w, cx| this.toggle_fold_all(w, cx)),
+                ))
+                .child(ui::toolbar_status_button(
+                    "toggle-lint",
+                    p,
+                    "Diagnostics",
+                    lint_counts.total(),
+                    diag_tone,
+                    cx.listener(|this, _, _, cx| {
+                        this.editor.update(cx, |ed, cx| {
+                            let _ = ed.dispatch(TransactionSpec::new().effect(ToggleLintPanel), cx);
+                        });
+                    }),
+                ))
+                .child(ui::toolbar_button(
+                    "open-search",
+                    p,
+                    "Find",
+                    cx.listener(|this, _, _, cx| {
+                        this.editor.update(cx, |ed, cx| {
+                            let _ =
+                                ed.dispatch(TransactionSpec::new().effect(OpenSearch(None)), cx);
+                        });
+                    }),
+                ))
+                .child(ui::toolbar_divider(p))
+                .child(ui::toolbar_button(
+                    "toggle-theme",
+                    p,
+                    if self.is_dark { "Light" } else { "Dark" },
+                    cx.listener(|this, _, w, cx| this.toggle_theme(w, cx)),
+                )),
+        );
+
+        let status = ui::status_bar(
+            p,
+            [
+                format!("Ln {}, Col {}", line_idx + 1, col),
+                format!("{} lines", doc.len_lines()),
+                format!("{tokens_count} tokens"),
+                format!("{fold_count} folded"),
+                format!("{} diagnostics", lint_counts.total()),
+            ],
+            [
+                ui::shortcut("⌘⇧M Diagnostics", "Ctrl+Shift+M Diagnostics"),
+                "F8 Next Issue",
+                ui::shortcut("⌘⇧[/] Fold", "Ctrl+Shift+[/] Fold"),
+                ui::shortcut("⌘F Find", "Ctrl+F Find"),
+            ],
+        );
+
+        ui::window_shell(
+            p,
+            titlebar,
+            Editor::new(&self.editor).size_full(),
+            Some(status),
+        )
     }
 }
 
 #[allow(dead_code)]
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1020.0), px(720.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| CodeIdeApp::new(window, cx)),
-        )
+        let options = ui::window_options("damirror IDE", 1020.0, 720.0, cx);
+        cx.open_window(options, |window, cx| {
+            cx.new(|cx| CodeIdeApp::new(window, cx))
+        })
         .detach();
+        cx.activate(true);
     });
 }

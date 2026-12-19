@@ -25,7 +25,10 @@ use crate::events::{
 use crate::gutter::GutterFacet;
 use crate::keymap::KeymapFacet;
 use crate::layout::{HeightMap, LayoutSnapshot};
-use crate::overlay::{HoverTooltipFacet, Panel, PanelFacet, PanelPosition};
+use crate::overlay::{
+    ClearHoverTooltip, HoverTooltipFacet, Panel, PanelFacet, PanelPosition, SetHoverTooltip,
+    TooltipSpec,
+};
 use crate::plugin::{ViewPlugin, ViewPluginSpec, Viewport};
 use crate::theme::{ScrollPastEndFacet, ThemeFacet};
 use damirror_state::RangeSet;
@@ -127,6 +130,10 @@ pub fn rectangular_selection() -> Extension {
 #[derive(Clone)]
 pub enum EditorEvent {
     Update(Arc<ViewUpdate>),
+    /// Emitted when the hovered UTF-8 document byte offset changes (`None` when leaving text).
+    /// Useful for triggering asynchronous hover lookups (e.g. LSP `textDocument/hover`)
+    /// and pushing the result back via [`set_hover_tooltip_spec`](crate::set_hover_tooltip_spec).
+    Hover(Option<usize>),
     Focus,
     Blur,
 }
@@ -158,14 +165,16 @@ pub struct EditorView {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) scroll_y: Pixels,
     pub(crate) height_map: HeightMap,
-    pub(crate) layout_snapshot: Option<LayoutSnapshot>,
+    pub(crate) layout_snapshot: Option<Arc<LayoutSnapshot>>,
     /// UTF-8 byte range of active IME composition (marked text), if any.
     pub(crate) marked_range: Option<Range<usize>>,
     pub(crate) drag_state: Option<DragState>,
+    pub(crate) is_focused: bool,
     pub(crate) caret_visible: bool,
     pub(crate) blink_epoch: u64,
     pub(crate) pending_scroll_into_view: bool,
     pub(crate) hover_pos: Option<usize>,
+    pub(crate) pushed_hover_tooltip: Option<TooltipSpec>,
     pub(crate) pending_chord: Vec<gpui::Keystroke>,
     pub(crate) viewport: Viewport,
     plugins: Vec<(u64, Box<dyn ViewPlugin>)>,
@@ -185,16 +194,22 @@ impl EditorView {
             .collect();
 
         let on_focus = cx.on_focus(&focus_handle, window, |this, _window, cx| {
+            this.is_focused = true;
             this.reset_blink(cx);
             cx.emit(EditorEvent::Focus);
             cx.notify();
         });
         let on_blur = cx.on_blur(&focus_handle, window, |this, _window, cx| {
+            this.is_focused = false;
             this.blink_epoch = this.blink_epoch.wrapping_add(1);
             this.caret_visible = false;
             this.drag_state = None;
             this.marked_range = None;
             this.pending_chord.clear();
+            this.pushed_hover_tooltip = None;
+            if this.hover_pos.take().is_some() {
+                cx.emit(EditorEvent::Hover(None));
+            }
             cx.emit(EditorEvent::Blur);
             cx.notify();
         });
@@ -208,10 +223,12 @@ impl EditorView {
             layout_snapshot: None,
             marked_range: None,
             drag_state: None,
+            is_focused: false,
             caret_visible: true,
             blink_epoch: 0,
             pending_scroll_into_view: false,
             hover_pos: None,
+            pushed_hover_tooltip: None,
             pending_chord: Vec::new(),
             viewport: Viewport::default(),
             plugins,
@@ -220,18 +237,29 @@ impl EditorView {
     }
 
     /// Reconciles live [`ViewPlugin`] instances against `state`, preserving surviving plugins.
-    fn reconcile_plugins(&mut self, state: &EditorState, cx: &mut Context<Self>) {
+    /// Returns the set of plugin IDs that were newly created during this call.
+    fn reconcile_plugins(
+        &mut self,
+        state: &EditorState,
+        cx: &mut Context<Self>,
+    ) -> std::collections::HashSet<u64> {
         let mut existing: std::collections::HashMap<u64, Box<dyn ViewPlugin>> =
             self.plugins.drain(..).collect();
         let specs: Vec<ViewPluginSpec> = state.view_data::<ViewPluginSpec>().cloned().collect();
         let mut next = Vec::with_capacity(specs.len());
+        let mut newly_created = std::collections::HashSet::new();
         for spec in specs {
-            let instance = existing
-                .remove(&spec.id)
-                .unwrap_or_else(|| (spec.create)(state, cx));
+            let instance = match existing.remove(&spec.id) {
+                Some(prev) => prev,
+                None => {
+                    newly_created.insert(spec.id);
+                    (spec.create)(state, cx)
+                }
+            };
             next.push((spec.id, instance));
         }
         self.plugins = next;
+        newly_created
     }
 
     /// Collects view-scoped decorations from all active [`ViewPlugin`]s.
@@ -261,13 +289,15 @@ impl EditorView {
         )
     }
 
-    /// Combines view-scoped [`ViewPlugin`] decorations with state-level [`DecorationsFacet`] sets.
+    /// Combines state-level [`DecorationsFacet`] sets (highest precedence first) with
+    /// view-scoped [`ViewPlugin`] decorations so reverse-order merging lets higher-precedence
+    /// state decorations override lower-precedence plugins (such as `highlight_active_line`).
     pub(crate) fn collect_all_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
         let state_decorations = self.state.facet::<DecorationsFacet>();
         let plugin_decorations = self.plugin_decorations(is_focused);
         let mut all = Vec::with_capacity(state_decorations.len() + plugin_decorations.len());
-        all.extend(plugin_decorations);
         all.extend(state_decorations.iter().cloned());
+        all.extend(plugin_decorations);
         all
     }
 
@@ -281,6 +311,18 @@ impl EditorView {
     #[inline]
     pub fn clear_pending_chord(&mut self) {
         self.pending_chord.clear();
+    }
+
+    /// Returns the currently active pushed/asynchronous hover tooltip, if any.
+    #[inline]
+    pub fn pushed_hover_tooltip(&self) -> Option<&TooltipSpec> {
+        self.pushed_hover_tooltip.as_ref()
+    }
+
+    /// Sets or clears a pushed/asynchronous hover tooltip directly on this view.
+    pub fn set_hover_tooltip(&mut self, tooltip: Option<TooltipSpec>, cx: &mut Context<Self>) {
+        self.pushed_hover_tooltip = tooltip;
+        cx.notify();
     }
 
     /// Updates the cached [`Viewport`] and notifies active [`ViewPlugin`]s if it changed.
@@ -303,10 +345,21 @@ impl EditorView {
         &self.state
     }
 
-    /// Returns the most recently prepared [`LayoutSnapshot`], if the view has laid out at least once.
+    /// Returns the most recently prepared [`LayoutSnapshot`] if it matches the current
+    /// document version (preventing stale offsets after edits or `set_state`).
     #[inline]
     pub fn layout_snapshot(&self) -> Option<&LayoutSnapshot> {
-        self.layout_snapshot.as_ref()
+        self.layout_snapshot
+            .as_deref()
+            .filter(|s| s.doc_version == self.doc_version)
+    }
+
+    #[inline]
+    fn current_snapshot(&self) -> Option<Arc<LayoutSnapshot>> {
+        self.layout_snapshot
+            .as_ref()
+            .filter(|s| s.doc_version == self.doc_version)
+            .cloned()
     }
 
     /// Returns the document byte offset currently hovered by the pointer, if any.
@@ -335,7 +388,7 @@ impl EditorView {
         let decorations = self.collect_all_decorations(self.focus_handle.is_focused(window));
         cursor::move_vertically_spec_with_decorations(
             &self.state,
-            self.layout_snapshot.as_ref(),
+            self.layout_snapshot(),
             &decorations,
             down,
             row_steps,
@@ -354,7 +407,7 @@ impl EditorView {
         let decorations = self.collect_all_decorations(self.focus_handle.is_focused(window));
         cursor::move_to_visual_line_boundary_spec_with_decorations(
             &self.state,
-            self.layout_snapshot.as_ref(),
+            self.layout_snapshot(),
             &decorations,
             to_end,
             extend,
@@ -364,7 +417,7 @@ impl EditorView {
 
     /// Number of visual rows corresponding to one viewport page.
     pub fn page_row_steps(&self) -> usize {
-        cursor::page_row_steps(&self.state, self.layout_snapshot.as_ref())
+        cursor::page_row_steps(&self.state, self.layout_snapshot())
     }
 
     /// Returns the editor's [`FocusHandle`].
@@ -378,17 +431,24 @@ impl EditorView {
         window.focus(&self.focus_handle, cx);
     }
 
-    /// Replaces the entire [`EditorState`] directly (resetting scroll/marked text).
+    /// Replaces the entire [`EditorState`] directly (resetting scroll, snapshot, hover, drag, chord, and marked text).
     pub fn set_state(&mut self, state: EditorState, cx: &mut Context<Self>) {
         let theme = state.facet::<ThemeFacet>();
         self.height_map
             .reset(state.doc().len_lines(), theme.line_height);
         self.state = state;
         self.doc_version = self.doc_version.wrapping_add(1);
+        self.layout_snapshot = None;
         self.marked_range = None;
+        self.drag_state = None;
+        self.pending_chord.clear();
+        self.pushed_hover_tooltip = None;
+        if self.hover_pos.take().is_some() {
+            cx.emit(EditorEvent::Hover(None));
+        }
         self.scroll_y = px(0.0);
         let st = self.state.clone();
-        self.reconcile_plugins(&st, cx);
+        let _ = self.reconcile_plugins(&st, cx);
         self.reset_blink(cx);
         cx.notify();
     }
@@ -419,12 +479,24 @@ impl EditorView {
                 theme.line_height,
             );
             self.doc_version = self.doc_version.wrapping_add(1);
-            // If lines changed, invalidate stale marked_range unless explicitly managed by IME.
-            if let Some(mr) = &self.marked_range {
-                let len = next_state.doc().len_bytes();
-                if mr.end > len {
-                    self.marked_range = None;
-                }
+        }
+
+        // Remap active IME `marked_range` across document edits so concurrent programmatic
+        // updates never leave stale or mid-UTF-8 composition bounds.
+        if tr.doc_changed()
+            && let Some(mr) = self.marked_range.take()
+        {
+            let desc = tr.changes().desc();
+            let doc = next_state.doc();
+            let len = doc.len_bytes();
+            let s = doc.floor_char_boundary(
+                desc.map_pos(mr.start, damirror_state::Assoc::After)
+                    .min(len),
+            );
+            let e = doc
+                .floor_char_boundary(desc.map_pos(mr.end, damirror_state::Assoc::Before).min(len));
+            if s < e {
+                self.marked_range = Some(s..e);
             }
         }
 
@@ -433,9 +505,11 @@ impl EditorView {
         }
 
         self.state = next_state.clone();
-        if tr.reconfigured() {
-            self.reconcile_plugins(&next_state, cx);
-        }
+        let newly_created_plugins = if tr.reconfigured() {
+            self.reconcile_plugins(&next_state, cx)
+        } else {
+            std::collections::HashSet::new()
+        };
         self.reset_blink(cx);
 
         let update = Arc::new(ViewUpdate {
@@ -446,13 +520,30 @@ impl EditorView {
 
         let vp = self.viewport;
         let mut plugins = std::mem::take(&mut self.plugins);
-        for (_, plugin) in &mut plugins {
-            plugin.update(&update, vp, cx);
+        for (id, plugin) in &mut plugins {
+            if !newly_created_plugins.contains(id) {
+                plugin.update(&update, vp, cx);
+            }
         }
         self.plugins = plugins;
 
         for listener in next_state.facet::<UpdateListenerFacet>().iter() {
             listener(&update);
+        }
+
+        let prev_hover_was_some = self.pushed_hover_tooltip.is_some();
+        let mut hover_effect_seen = false;
+        for eff in tr.effects() {
+            if let Some(SetHoverTooltip(spec)) = eff.downcast_ref::<SetHoverTooltip>() {
+                self.pushed_hover_tooltip = spec.clone();
+                hover_effect_seen = true;
+            } else if eff.is::<ClearHoverTooltip>() {
+                self.pushed_hover_tooltip = None;
+                hover_effect_seen = true;
+            }
+        }
+        if !hover_effect_seen && tr.doc_changed() && prev_hover_was_some {
+            self.pushed_hover_tooltip = None;
         }
 
         cx.emit(EditorEvent::Update(update));
@@ -546,6 +637,9 @@ impl EditorView {
     pub(crate) fn reset_blink(&mut self, cx: &mut Context<Self>) {
         self.caret_visible = true;
         self.blink_epoch = self.blink_epoch.wrapping_add(1);
+        if !self.is_focused {
+            return;
+        }
         let epoch = self.blink_epoch;
 
         cx.spawn(async move |this, cx| {
@@ -555,7 +649,7 @@ impl EditorView {
                     .await;
                 let keep_going = this
                     .update(cx, |view, cx| {
-                        if view.blink_epoch != epoch {
+                        if view.blink_epoch != epoch || !view.is_focused {
                             return false;
                         }
                         view.caret_visible = !view.caret_visible;
@@ -617,8 +711,7 @@ impl EditorView {
         }
         let position = window.mouse_position();
         let pos = self
-            .layout_snapshot
-            .clone()
+            .current_snapshot()
             .and_then(|snap| self.pointer_doc_pos(&snap, position));
         let drop_ev = EditorDropEvent {
             paths: paths.paths().to_vec(),
@@ -639,16 +732,21 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(snapshot) = self.current_snapshot() else {
+            window.focus(&self.focus_handle, cx);
+            self.marked_range = None;
+            self.pending_chord.clear();
+            return;
+        };
+        // Never steal focus or hijack clicks that land inside an interactive block widget or floating tooltip.
+        if snapshot.is_point_in_interactive_region(event.position) {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         self.marked_range = None;
         self.pending_chord.clear();
-
-        let Some(snapshot) = self.layout_snapshot.clone() else {
-            return;
-        };
-        // Never hijack clicks that land inside an interactive block widget or floating tooltip.
-        if snapshot.is_point_in_interactive_region(event.position) {
-            return;
+        if self.pushed_hover_tooltip.take().is_some() {
+            cx.notify();
         }
         // Dispatch left-clicks on pluggable gutter columns (e.g., fold/unfold chevron, breakpoints).
         if event.button == MouseButton::Left
@@ -859,7 +957,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         if !self.state.facet::<PointerHandlersFacet>().is_empty()
-            && let Some(snapshot) = self.layout_snapshot.clone()
+            && let Some(snapshot) = self.current_snapshot()
         {
             let ptr_ev = EditorPointerEvent {
                 kind: PointerEventKind::MouseMove,
@@ -876,12 +974,10 @@ impl EditorView {
 
         if event.pressed_button != Some(MouseButton::Left) {
             self.drag_state = None;
-            if !self.state.facet::<HoverTooltipFacet>().is_empty()
-                && let Some(snapshot) = self.layout_snapshot.clone()
-            {
+            if let Some(snapshot) = self.current_snapshot() {
                 if snapshot.is_point_in_interactive_region(event.position) {
                     // Preserve active hover tooltip while the pointer moves inside it
-                    // (e.g., to click a quick-fix action button).
+                    // (e.g., to click a quick-fix action button or link).
                     return;
                 }
                 let next_hover = if snapshot.bounds.contains(&event.position)
@@ -894,7 +990,15 @@ impl EditorView {
                 };
                 if next_hover != self.hover_pos {
                     self.hover_pos = next_hover;
-                    cx.notify();
+                    let had_pushed = if next_hover.is_none() {
+                        self.pushed_hover_tooltip.take().is_some()
+                    } else {
+                        false
+                    };
+                    cx.emit(EditorEvent::Hover(next_hover));
+                    if had_pushed || !self.state.facet::<HoverTooltipFacet>().is_empty() {
+                        cx.notify();
+                    }
                 }
             }
             return;
@@ -902,7 +1006,7 @@ impl EditorView {
         let Some(drag) = self.drag_state.clone() else {
             return;
         };
-        let Some(snapshot) = self.layout_snapshot.clone() else {
+        let Some(snapshot) = self.current_snapshot() else {
             return;
         };
 
@@ -1021,7 +1125,7 @@ impl EditorView {
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.facet::<PointerHandlersFacet>().is_empty()
-            && let Some(snapshot) = self.layout_snapshot.clone()
+            && let Some(snapshot) = self.current_snapshot()
         {
             let ptr_ev = EditorPointerEvent {
                 kind: PointerEventKind::MouseUp,
@@ -1037,7 +1141,10 @@ impl EditorView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.hover_pos = None;
+        if self.hover_pos.take().is_some() {
+            cx.emit(EditorEvent::Hover(None));
+        }
+        self.pushed_hover_tooltip = None;
         let theme = self.state.facet::<ThemeFacet>();
         let delta_y = match event.delta {
             ScrollDelta::Pixels(p) => -p.y,
@@ -1047,9 +1154,11 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // While an IME composition is active, let the OS IME handle navigation/confirm keys.
+        // While an IME composition is active, let the OS IME handle navigation/confirm keys
+        // without bubbling keystrokes up to any enclosing EditorView.
         if self.marked_range.is_some() {
             self.pending_chord.clear();
+            cx.stop_propagation();
             return;
         }
 
@@ -1059,21 +1168,23 @@ impl EditorView {
         let mut candidate = self.pending_chord.clone();
         candidate.push(event.keystroke.clone());
 
+        // Walk bindings in strict `(Precedence, registration order)` so a higher-precedence
+        // chord prefix (e.g., `Highest` `"Mod-a Mod-b"`) is never shadowed by a lower-precedence
+        // single-stroke binding (`Default` `"Mod-a"`).
         for binding in bindings.iter() {
-            if binding.matches_sequence(&candidate) && (binding.run)(self, window, cx) {
-                self.pending_chord.clear();
+            if binding.matches_sequence(&candidate) {
+                if (binding.run)(self, window, cx) {
+                    self.pending_chord.clear();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            } else if binding.is_prefix_for(&candidate) {
+                self.pending_chord = candidate;
                 cx.stop_propagation();
                 cx.notify();
                 return;
             }
-        }
-
-        // If any active binding begins with `candidate`, buffer it and wait for the next stroke.
-        if bindings.iter().any(|b| b.is_prefix_for(&candidate)) {
-            self.pending_chord = candidate;
-            cx.stop_propagation();
-            cx.notify();
-            return;
         }
 
         // An unbound second stroke (or Escape) cancels the pending chord without leaking text

@@ -1,4 +1,4 @@
-//! Runnable GPUI `0.3.0` window showcasing `damirror`'s Phase 3 plugin architecture:
+//! Runnable GPUI `0.3.0` window showcasing `damirror`'s plugin architecture:
 //! - `default_keymap()`, `history()` (`Mod-z` / `Mod-Shift-z` Undo/Redo with typing coalescing),
 //!   and `highlight_active_line()` (`ViewPlugin`)
 //! - Three independent runtime `Compartment`s:
@@ -7,22 +7,26 @@
 //!   3. Line Numbers gutter (`line_numbers()` via `GutterFacet`)
 //! - External `typst_demo_plugin()` (`StateField` -> `DecorationsFacet`) + custom `Mod-b`
 //!   bold shortcut (`KeymapFacet`)
+//!
+//! Native window chrome and button styling live separately in `examples/ui/mod.rs`.
+
+#[path = "ui/mod.rs"]
+mod ui;
 
 use damirror::{
     ChangeSpec, Compartment, Decoration, DecorationsFacet, Editor, EditorEvent, EditorSelection,
-    EditorState, EditorTheme, EditorView, Extension, HistoryField, IntoExtension, KeyBinding,
-    LineStyle, MarkStyle, Precedence, RangeEntry, RangeSet, SelectionRange, StateField,
-    StateFieldExt, ThemeOverride, Transaction, TransactionSpec, UserEvent, default_keymap,
-    highlight_active_line, history, keymap, line_numbers, line_wrapping, theme_override,
+    EditorState, EditorView, Extension, HistoryField, IntoExtension, KeyBinding, LineStyle,
+    MarkStyle, Precedence, RangeEntry, RangeSet, SelectionRange, StateField, StateFieldExt,
+    ThemeOverride, Transaction, TransactionSpec, UserEvent, default_keymap, highlight_active_line,
+    history, keymap, line_numbers, line_wrapping, theme_override,
 };
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb,
-    rgba, size,
+    App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
+    Window, div, px, rgb, rgba,
 };
 
 // ---------------------------------------------------------------------------
-// Example external plugin #1: Typst/Markdown live styling (`StateField` -> `DecorationsFacet`)
+// Example external plugin: Typst/Markdown live styling (`StateField` -> `DecorationsFacet`)
 // ---------------------------------------------------------------------------
 
 struct TypstDemoHighlight;
@@ -58,7 +62,7 @@ fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
                     font_size: Some(px(26.0)),
                     line_height: Some(px(36.0)),
                     font_weight: Some(FontWeight::BOLD),
-                    color: Some(rgb(0x89b4fa).into()),
+                    color: Some(rgb(0x0a84ff).into()),
                     padding_top: px(10.0),
                     padding_bottom: px(4.0),
                     ..Default::default()
@@ -72,7 +76,7 @@ fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
                     font_size: Some(px(20.0)),
                     line_height: Some(px(29.0)),
                     font_weight: Some(FontWeight::SEMIBOLD),
-                    color: Some(rgb(0xa6e3a1).into()),
+                    color: Some(rgb(0x2da44e).into()),
                     padding_top: px(8.0),
                     padding_bottom: px(2.0),
                     ..Default::default()
@@ -83,8 +87,8 @@ fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
                 info.from,
                 0,
                 Decoration::Line(LineStyle {
-                    color: Some(rgb(0xa6adc8).into()),
-                    border_left: Some((px(3.0), rgb(0xcba6f7).into())),
+                    color: Some(rgb(0x8e8e98).into()),
+                    border_left: Some((px(3.0), rgb(0x9b6dff).into())),
                     padding_top: px(2.0),
                     padding_bottom: px(2.0),
                     ..Default::default()
@@ -105,8 +109,8 @@ fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
                     start,
                     end,
                     Decoration::Mark(
-                        MarkStyle::color(rgb(0xf9e2af).into())
-                            .with_background(rgba(0x45475a88).into())
+                        MarkStyle::color(rgb(0xd97706).into())
+                            .with_background(rgba(0x8e8e9822).into())
                             .with_font_family("Menlo"),
                     ),
                 ));
@@ -135,7 +139,7 @@ fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
 }
 
 fn typst_demo_plugin() -> Extension {
-    // Combines our syntax highlighter StateField + a custom `Mod-b` bold-wrap keybinding!
+    // Combines our syntax highlighter StateField + a custom `Mod-b` bold-wrap keybinding.
     (
         StateFieldExt::new(TypstDemoHighlight).provide::<DecorationsFacet>(|decs| decs.clone()),
         keymap([KeyBinding::new("Mod-b", |view, _, cx| {
@@ -178,10 +182,10 @@ const INITIAL_DOC: &str = "\
 
 An extensible, CodeMirror 6-inspired editor component built for `GPUI 0.3`.
 
-== Phase 3 Plugin Architecture Live
+== Plugin Architecture Live
 - Press *Cmd/Ctrl+Z* and *Cmd/Ctrl+Shift+Z* for coalescing Undo/Redo (`history()` plugin).
 - Select any word and press *Cmd/Ctrl+B* to wrap it in *bold* (custom `KeymapFacet` binding!).
-- Toggle *Line Numbers*, *Font*, and *Dark/Light* independently in the top bar—each lives \
+- Toggle *Line Numbers*, *Font*, and *Dark/Light* independently in the titlebar — each lives \
 in its own `Compartment` and layers via `ThemeOverride` & `GutterFacet`.
 
 > This quote line, the headings above, the active-line highlight (`ViewPlugin`), and \
@@ -193,7 +197,14 @@ Keep pressing Enter at the bottom of the file: `HeightMap::apply_changes` preser
 measured heading & wrapped-paragraph height above you so scrolling tracks smoothly.
 ";
 
-const FONTS: &[&str] = &["Times New Roman", "Arial", "Georgia", "Menlo"];
+const FONTS: &[&str] = &["Georgia", ".SystemUIFont", "Times New Roman", "Menlo"];
+
+fn font_display_name(family: &str) -> &str {
+    match family {
+        ".SystemUIFont" => "System UI",
+        other => other,
+    }
+}
 
 pub(crate) struct DemoApp {
     pub(crate) editor: Entity<EditorView>,
@@ -203,16 +214,12 @@ pub(crate) struct DemoApp {
     is_dark: bool,
     font_index: usize,
     show_line_numbers: bool,
-    status_text: String,
+    status_items: Vec<String>,
 }
 
 impl DemoApp {
     fn palette_ext(is_dark: bool) -> Extension {
-        let base = if is_dark {
-            EditorTheme::dark()
-        } else {
-            EditorTheme::light()
-        };
+        let base = ui::native_editor_theme(is_dark);
         theme_override(ThemeOverride::colors_from(&base))
     }
 
@@ -220,9 +227,9 @@ impl DemoApp {
         let name = FONTS[font_index];
         let mut patch = ThemeOverride::new().font_family(name);
         if name == "Menlo" {
-            patch = patch.font_size(px(15.0)).line_height(px(23.0));
+            patch = patch.font_size(px(14.5)).line_height(px(23.0));
         } else {
-            patch = patch.font_size(px(17.0)).line_height(px(26.0));
+            patch = patch.font_size(px(16.5)).line_height(px(26.0));
         }
         theme_override(patch).with_precedence(Precedence::High)
     }
@@ -231,7 +238,7 @@ impl DemoApp {
         let palette_slot = Compartment::new();
         let font_slot = Compartment::new();
         let gutter_slot = Compartment::new();
-        let is_dark = true;
+        let is_dark = ui::is_system_dark(window);
         let font_index = 0;
         let show_line_numbers = true;
 
@@ -249,14 +256,14 @@ impl DemoApp {
             ),
         );
 
-        let status_text = format_status(&state);
+        let status_items = format_status_items(&state);
         let editor = cx.new(|cx| EditorView::new(state, window, cx));
         let focus_handle = editor.read(cx).focus_handle().clone();
         window.focus(&focus_handle, cx);
 
         cx.subscribe(&editor, |this, _editor, event: &EditorEvent, cx| {
             if let EditorEvent::Update(update) = event {
-                this.status_text = format_status(&update.state);
+                this.status_items = format_status_items(&update.state);
                 cx.notify();
             }
         })
@@ -270,7 +277,7 @@ impl DemoApp {
             is_dark,
             font_index,
             show_line_numbers,
-            status_text,
+            status_items,
         }
     }
 
@@ -309,143 +316,78 @@ impl DemoApp {
     }
 }
 
-fn format_status(state: &EditorState) -> String {
+fn format_status_items(state: &EditorState) -> Vec<String> {
     let head = state.selection().main().head;
     let line = state.doc().line_info_at(head);
     let col = state.doc().slice_str(line.from..head).chars().count() + 1;
-    let hist = state.try_field::<HistoryField>();
-    let (undos, redos) = hist
+    let (undos, redos) = state
+        .try_field::<HistoryField>()
         .map(|h| (h.undo_depth(), h.redo_depth()))
         .unwrap_or((0, 0));
-    format!(
-        "Ln {}, Col {}  |  {} lines  |  Undo: {} / Redo: {}",
-        line.index + 1,
-        col,
-        state.doc().len_lines(),
-        undos,
-        redos,
-    )
+    vec![
+        format!("Ln {}, Col {}", line.index + 1, col),
+        format!("{} lines", state.doc().len_lines()),
+        format!("History {undos}/{redos}"),
+    ]
 }
 
 impl Render for DemoApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (bar_bg, bar_fg, border) = if self.is_dark {
-            (rgb(0x181825), rgb(0xbac2de), rgb(0x313244))
-        } else {
-            (rgb(0xf0f0f3), rgb(0x24292f), rgb(0xd0d7de))
-        };
+        let p = ui::NativePalette::for_mode(self.is_dark);
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(bar_bg)
-            .text_color(bar_fg)
-            // Top bar
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child("damirror — Phase 3 Plugin Architecture Demo")
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.toggle_line_numbers(window, cx)
-                                        }),
-                                    )
-                                    .child(if self.show_line_numbers {
-                                        "Gutter: On"
-                                    } else {
-                                        "Gutter: Off"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.cycle_font(window, cx)
-                                        }),
-                                    )
-                                    .child(format!("Font: {}", FONTS[self.font_index])),
-                            )
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(border)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.toggle_theme(window, cx)
-                                        }),
-                                    )
-                                    .child(if self.is_dark { "Light" } else { "Dark" }),
-                            ),
-                    ),
-            )
-            // Main editor area
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(Editor::new(&self.editor).size_full()),
-            )
-            // Status bar
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .py_1()
-                    .text_sm()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(self.status_text.clone())
-                    .child("UTF-8  |  Mod+Z Undo  |  Mod+B Bold"),
-            )
+        let titlebar = ui::unified_titlebar(
+            p,
+            ui::window_title(p, "damirror", Some("Compartments & Plugins")),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(ui::toolbar_toggle(
+                    "toggle-gutter",
+                    p,
+                    "Line Numbers",
+                    self.show_line_numbers,
+                    cx.listener(|this, _, w, cx| this.toggle_line_numbers(w, cx)),
+                ))
+                .child(ui::toolbar_button(
+                    "cycle-font",
+                    p,
+                    format!("Font: {}", font_display_name(FONTS[self.font_index])),
+                    cx.listener(|this, _, w, cx| this.cycle_font(w, cx)),
+                ))
+                .child(ui::toolbar_divider(p))
+                .child(ui::toolbar_button(
+                    "toggle-theme",
+                    p,
+                    if self.is_dark { "Light" } else { "Dark" },
+                    cx.listener(|this, _, w, cx| this.toggle_theme(w, cx)),
+                )),
+        );
+
+        let status = ui::status_bar(
+            p,
+            self.status_items.clone(),
+            [
+                "UTF-8",
+                ui::shortcut("⌘Z Undo", "Ctrl+Z Undo"),
+                ui::shortcut("⌘B Bold", "Ctrl+B Bold"),
+            ],
+        );
+
+        ui::window_shell(
+            p,
+            titlebar,
+            Editor::new(&self.editor).size_full(),
+            Some(status),
+        )
     }
 }
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| cx.new(|cx| DemoApp::new(window, cx)),
-        )
-        .detach();
+        let options = ui::window_options("damirror — Basic Demo", 960.0, 640.0, cx);
+        cx.open_window(options, |window, cx| cx.new(|cx| DemoApp::new(window, cx)))
+            .detach();
         cx.activate(true);
     });
 }

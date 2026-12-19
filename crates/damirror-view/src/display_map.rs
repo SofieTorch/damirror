@@ -300,6 +300,21 @@ impl BlockPlan {
         let mut attached: Vec<AttachedBlockWidget> = Vec::new();
 
         for set in decorations {
+            if set.is_empty() {
+                continue;
+            }
+            let has_blocks = set.cached_flag(0, || {
+                set.iter().any(|e| {
+                    matches!(
+                        e.value,
+                        Decoration::Replace { block: true, .. }
+                            | Decoration::Widget { block: true, .. }
+                    )
+                })
+            });
+            if !has_blocks {
+                continue;
+            }
             for entry in set.iter() {
                 match &entry.value {
                     Decoration::Replace {
@@ -378,16 +393,20 @@ impl BlockPlan {
 
     /// Iterates over attached block widgets rendered **above** `line_index` (`side < 0`).
     pub fn widgets_above(&self, line_index: usize) -> impl Iterator<Item = &AttachedBlockWidget> {
-        self.attached
+        let start = self.attached.partition_point(|w| w.line_index < line_index);
+        self.attached[start..]
             .iter()
-            .filter(move |w| w.line_index == line_index && w.side < 0)
+            .take_while(move |w| w.line_index == line_index)
+            .filter(|w| w.side < 0)
     }
 
     /// Iterates over attached block widgets rendered **below** `line_index` (`side >= 0`).
     pub fn widgets_below(&self, line_index: usize) -> impl Iterator<Item = &AttachedBlockWidget> {
-        self.attached
+        let start = self.attached.partition_point(|w| w.line_index < line_index);
+        self.attached[start..]
             .iter()
-            .filter(move |w| w.line_index == line_index && w.side >= 0)
+            .take_while(move |w| w.line_index == line_index)
+            .filter(|w| w.side >= 0)
     }
 }
 
@@ -407,11 +426,16 @@ pub fn collect_inline_decorations(
                 } => {
                     let start = entry.from.max(line_info.from) - line_info.from;
                     let end = entry.to.min(line_info.to) - line_info.from;
-                    if start < end || widget.is_some() {
+                    let line_widget = if entry.from >= line_info.from {
+                        widget.clone()
+                    } else {
+                        None
+                    };
+                    if start < end || line_widget.is_some() {
                         out.push(InlineDeco {
                             local_range: start..end,
                             side: entry.start_side,
-                            widget: widget.clone(),
+                            widget: line_widget,
                             is_replace: true,
                         });
                     }

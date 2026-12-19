@@ -3,8 +3,13 @@
 //! Used for decorations, atomic ranges, gutter markers, and syntax spans.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::change::{Assoc, ChangeDesc, MapMode};
+
+const BLOCK_SIZE: usize = 64;
+const SUPERBLOCK_BLOCKS: usize = 64;
+const SUPERBLOCK_SIZE: usize = BLOCK_SIZE * SUPERBLOCK_BLOCKS;
 
 /// A single entry inside a [`RangeSet`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,14 +62,79 @@ impl<T> RangeEntry<T> {
     }
 }
 
+#[derive(Debug)]
+struct RangeSetInner<T> {
+    entries: Box<[RangeEntry<T>]>,
+    /// Maximum `to` across each contiguous block of `BLOCK_SIZE` entries.
+    block_max_to: Box<[usize]>,
+    /// Maximum `to` across each contiguous superblock of `SUPERBLOCK_BLOCKS` blocks.
+    superblock_max_to: Box<[usize]>,
+    /// Bitmask of lazily computed boolean flags cached on this immutable set.
+    flags_init: AtomicU32,
+    /// Bitmask of cached boolean flag values corresponding to `flags_init`.
+    flags_val: AtomicU32,
+}
+
+impl<T> RangeSetInner<T> {
+    fn from_sorted(entries: Vec<RangeEntry<T>>) -> Self {
+        let block_count = entries.len().div_ceil(BLOCK_SIZE);
+        let mut block_max_to = Vec::with_capacity(block_count);
+        for chunk in entries.chunks(BLOCK_SIZE) {
+            let mut m = 0usize;
+            for e in chunk {
+                if e.to > m {
+                    m = e.to;
+                }
+            }
+            block_max_to.push(m);
+        }
+
+        let sb_count = block_max_to.len().div_ceil(SUPERBLOCK_BLOCKS);
+        let mut superblock_max_to = Vec::with_capacity(sb_count);
+        for chunk in block_max_to.chunks(SUPERBLOCK_BLOCKS) {
+            let mut m = 0usize;
+            for &v in chunk {
+                if v > m {
+                    m = v;
+                }
+            }
+            superblock_max_to.push(m);
+        }
+
+        Self {
+            entries: entries.into_boxed_slice(),
+            block_max_to: block_max_to.into_boxed_slice(),
+            superblock_max_to: superblock_max_to.into_boxed_slice(),
+            flags_init: AtomicU32::new(0),
+            flags_val: AtomicU32::new(0),
+        }
+    }
+}
+
 /// An immutable, sorted collection of `(Range, T)` entries with fast viewport
 /// queries and position mapping across [`ChangeDesc`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RangeSet<T> {
-    entries: Arc<[RangeEntry<T>]>,
-    /// Maximum `to - from` across all entries, enabling fast `iter_between` pruning.
-    max_span: usize,
+    inner: Arc<RangeSetInner<T>>,
 }
+
+impl<T> Clone for RangeSet<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for RangeSet<T> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner) || self.inner.entries == other.inner.entries
+    }
+}
+
+impl<T: Eq> Eq for RangeSet<T> {}
 
 impl<T> Default for RangeSet<T> {
     fn default() -> Self {
@@ -72,12 +142,50 @@ impl<T> Default for RangeSet<T> {
     }
 }
 
+/// Iterator returned by [`RangeSet::iter_between`], using two-level block-max pruning
+/// so a single document-wide span cannot degrade viewport queries to `O(N)`.
+pub struct RangeSetBetweenIter<'a, T> {
+    entries: &'a [RangeEntry<T>],
+    block_max_to: &'a [usize],
+    superblock_max_to: &'a [usize],
+    idx: usize,
+    end_idx: usize,
+    from: usize,
+}
+
+impl<'a, T> Iterator for RangeSetBetweenIter<'a, T> {
+    type Item = &'a RangeEntry<T>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.idx < self.end_idx {
+            if self.idx.is_multiple_of(SUPERBLOCK_SIZE)
+                && self.superblock_max_to[self.idx / SUPERBLOCK_SIZE] < self.from
+            {
+                self.idx += SUPERBLOCK_SIZE;
+                continue;
+            }
+            if self.idx.is_multiple_of(BLOCK_SIZE)
+                && self.block_max_to[self.idx / BLOCK_SIZE] < self.from
+            {
+                self.idx += BLOCK_SIZE;
+                continue;
+            }
+            let entry = &self.entries[self.idx];
+            self.idx += 1;
+            if entry.to >= self.from {
+                return Some(entry);
+            }
+        }
+        None
+    }
+}
+
 impl<T> RangeSet<T> {
     /// Creates an empty `RangeSet`.
     pub fn empty() -> Self {
         Self {
-            entries: Arc::from([]),
-            max_span: 0,
+            inner: Arc::new(RangeSetInner::from_sorted(Vec::new())),
         }
     }
 
@@ -85,42 +193,61 @@ impl<T> RangeSet<T> {
     pub fn of(entries: impl IntoIterator<Item = RangeEntry<T>>) -> Self {
         let mut vec: Vec<RangeEntry<T>> = entries.into_iter().collect();
         vec.sort_by_key(|e| (e.from, e.start_side, e.to, e.end_side));
-        let max_span = vec.iter().map(|e| e.to - e.from).max().unwrap_or(0);
         Self {
-            entries: vec.into(),
-            max_span,
+            inner: Arc::new(RangeSetInner::from_sorted(vec)),
         }
     }
 
     /// Number of entries in the set.
     #[inline]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.inner.entries.len()
     }
 
     /// Returns `true` if the set contains no entries.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.inner.entries.is_empty()
+    }
+
+    /// Lazily computes and caches a boolean property (keyed by bit index `0..32`)
+    /// directly on this immutable `RangeSet` so repeated frames check it in `O(1)`.
+    #[inline]
+    pub fn cached_flag(&self, bit: u8, compute: impl FnOnce() -> bool) -> bool {
+        debug_assert!(bit < 32, "RangeSet::cached_flag bit index must be < 32");
+        let mask = 1u32 << bit;
+        if (self.inner.flags_init.load(Ordering::Acquire) & mask) != 0 {
+            return (self.inner.flags_val.load(Ordering::Relaxed) & mask) != 0;
+        }
+        let val = compute();
+        if val {
+            self.inner.flags_val.fetch_or(mask, Ordering::Relaxed);
+        }
+        self.inner.flags_init.fetch_or(mask, Ordering::Release);
+        val
     }
 
     /// Iterates over all entries in sorted order.
     #[inline]
     pub fn iter(&self) -> std::slice::Iter<'_, RangeEntry<T>> {
-        self.entries.iter()
+        self.inner.entries.iter()
     }
 
     /// Iterates over all entries overlapping or touching `[from, to]`.
     ///
-    /// Uses binary search plus `max_span` pruning for `O(log N + K)` viewport scans.
-    pub fn iter_between(&self, from: usize, to: usize) -> impl Iterator<Item = &RangeEntry<T>> {
-        let search_start = from.saturating_sub(self.max_span);
-        let start_idx = self.entries.partition_point(|e| e.from < search_start);
-
-        self.entries[start_idx..]
-            .iter()
-            .take_while(move |e| e.from <= to)
-            .filter(move |e| e.to >= from)
+    /// Uses binary search plus two-level block-max pruning so viewport scans stay
+    /// sublinear even when a document-wide span is present.
+    pub fn iter_between(&self, from: usize, to: usize) -> RangeSetBetweenIter<'_, T> {
+        let entries = &self.inner.entries;
+        let end_idx = entries.partition_point(|e| e.from <= to);
+        RangeSetBetweenIter {
+            entries,
+            block_max_to: &self.inner.block_max_to,
+            superblock_max_to: &self.inner.superblock_max_to,
+            idx: 0,
+            end_idx,
+            from,
+        }
     }
 
     /// Maps all ranges in this set through `changes`.
@@ -135,17 +262,20 @@ impl<T> RangeSet<T> {
             return self.clone();
         }
 
-        let mut mapped = Vec::with_capacity(self.entries.len());
-        let mut max_span = 0usize;
+        let table = changes.build_map_table();
+        let mut from_hint = 0usize;
+        let mut mapped = Vec::with_capacity(self.inner.entries.len());
 
-        for entry in self.entries.iter() {
+        for entry in self.inner.entries.iter() {
             if entry.point {
                 let assoc = if entry.start_side < 0 {
                     Assoc::Before
                 } else {
                     Assoc::After
                 };
-                if let Some(pos) = changes.map_pos_opt(entry.from, assoc, MapMode::TrackDel) {
+                if let Some(pos) =
+                    table.map_pos_monotonic(&mut from_hint, entry.from, assoc, MapMode::TrackDel)
+                {
                     mapped.push(RangeEntry {
                         from: pos,
                         to: pos,
@@ -166,10 +296,13 @@ impl<T> RangeSet<T> {
                 } else {
                     Assoc::Before
                 };
-                let new_from = changes.map_pos(entry.from, start_assoc);
-                let new_to = changes.map_pos(entry.to, end_assoc);
+                let new_from = table
+                    .map_pos_monotonic(&mut from_hint, entry.from, start_assoc, MapMode::Simple)
+                    .expect("MapMode::Simple always yields Some");
+                let new_to = table
+                    .map_pos_from(from_hint, entry.to, end_assoc, MapMode::Simple)
+                    .expect("MapMode::Simple always yields Some");
                 if new_from < new_to {
-                    max_span = max_span.max(new_to - new_from);
                     mapped.push(RangeEntry {
                         from: new_from,
                         to: new_to,
@@ -184,8 +317,7 @@ impl<T> RangeSet<T> {
 
         mapped.sort_by_key(|e| (e.from, e.start_side, e.to, e.end_side));
         Self {
-            entries: mapped.into(),
-            max_span,
+            inner: Arc::new(RangeSetInner::from_sorted(mapped)),
         }
     }
 
@@ -198,8 +330,13 @@ impl<T> RangeSet<T> {
     where
         T: Clone,
     {
-        let mut entries: Vec<RangeEntry<T>> =
-            self.entries.iter().filter(|e| keep(e)).cloned().collect();
+        let mut entries: Vec<RangeEntry<T>> = self
+            .inner
+            .entries
+            .iter()
+            .filter(|e| keep(e))
+            .cloned()
+            .collect();
         entries.extend(add);
         Self::of(entries)
     }
@@ -209,7 +346,6 @@ impl<T> RangeSet<T> {
 /// already pushed in sorted order.
 pub struct RangeSetBuilder<T> {
     entries: Vec<RangeEntry<T>>,
-    max_span: usize,
 }
 
 impl<T> Default for RangeSetBuilder<T> {
@@ -222,14 +358,12 @@ impl<T> RangeSetBuilder<T> {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
-            max_span: 0,
         }
     }
 
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             entries: Vec::with_capacity(cap),
-            max_span: 0,
         }
     }
 
@@ -242,14 +376,12 @@ impl<T> RangeSetBuilder<T> {
                 "RangeSetBuilder::add requires entries in sorted order; use RangeSet::of for unsorted input"
             );
         }
-        self.max_span = self.max_span.max(entry.to - entry.from);
         self.entries.push(entry);
     }
 
     pub fn finish(self) -> RangeSet<T> {
         RangeSet {
-            entries: self.entries.into(),
-            max_span: self.max_span,
+            inner: Arc::new(RangeSetInner::from_sorted(self.entries)),
         }
     }
 }

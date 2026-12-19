@@ -8,6 +8,8 @@
 //! exercises live-preview reveal, flashcard flip & source expansion, checkbox
 //! toggles, floating `/` slash-command tooltips, and multi-byte UTF-8 editing.
 
+#![allow(clippy::duplicate_mod)]
+
 use damirror::{
     CloseSearch, CompletionField, FoldField, HighlightTag, LintField, MoveCompletionSelection,
     OpenSearch, PanelFacet, SearchField, SyntaxField, ToggleFoldAtLine, ToggleLintPanel,

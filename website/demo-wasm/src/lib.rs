@@ -6,16 +6,19 @@
 //!   autocomplete, Find & Replace, selection match highlights, rectangular selection)
 //! - **Typst Studio** (Obsidian-like rich live preview, mixed inline font sizes on a
 //!   shared baseline, clickable checkboxes, and flippable GPUI flashcard widgets)
+//!
+//! Native-style toolbar, segmented controls, and card styling live separately in `src/ui.rs`.
 
 mod code_ide;
 mod typst_studio;
+mod ui;
 
 use std::borrow::Cow;
 
 use damirror::{Editor, EditorEvent, FoldField, LintField, SyntaxField};
 use gpui::{
-    App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Styled, Window, WindowOptions, div, px, rgb, rgba,
+    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, WindowOptions,
+    div, px,
 };
 use wasm_bindgen::prelude::*;
 
@@ -91,31 +94,7 @@ impl WebDemoApp {
 
 impl Render for WebDemoApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (bar_bg, bar_fg, muted, border, pill_bg, tab_track_bg, active_bg, active_fg) =
-            if self.is_dark {
-                (
-                    rgb(0x181825),
-                    rgb(0xcdd6f4),
-                    rgb(0x9399b2),
-                    rgb(0x313244),
-                    rgb(0x262637),
-                    rgb(0x11111b),
-                    rgb(0x89b4fa),
-                    rgb(0x11111b),
-                )
-            } else {
-                (
-                    rgb(0xf6f8fa),
-                    rgb(0x24292f),
-                    rgb(0x57606a),
-                    rgb(0xd0d7de),
-                    rgb(0xeaeef2),
-                    rgb(0xe6ebf1),
-                    rgb(0x0969da),
-                    rgb(0xffffff),
-                )
-            };
-
+        let p = ui::NativePalette::for_mode(self.is_dark);
         let is_code_tab = self.active_tab == DemoTab::CodeIde;
 
         let code_state = self.code_ide.editor.read(cx).state().clone();
@@ -130,227 +109,127 @@ impl Render for WebDemoApp {
             .map(|t| t.len())
             .unwrap_or(0);
 
-        let mut right_actions = div().flex().items_center().gap(px(6.0));
+        let tab_switcher = ui::segmented_control(
+            p,
+            [
+                ui::segment_item(
+                    "tab-code",
+                    p,
+                    "Code IDE (Rust)",
+                    is_code_tab,
+                    cx.listener(|this, _, w, cx| this.switch_tab(DemoTab::CodeIde, w, cx)),
+                ),
+                ui::segment_item(
+                    "tab-typst",
+                    p,
+                    "Typst Studio",
+                    !is_code_tab,
+                    cx.listener(|this, _, w, cx| this.switch_tab(DemoTab::TypstStudio, w, cx)),
+                ),
+            ],
+        );
 
+        let mut right_actions = div().flex().items_center().gap(px(6.0));
         if is_code_tab {
-            let diag_total = lint_counts.total();
-            let diag_bg = if diag_total > 0 {
-                if self.is_dark {
-                    rgba(0xf9e2af24)
-                } else {
-                    rgba(0xbf87001f)
-                }
+            let diag_tone = if lint_counts.errors > 0 {
+                ui::Tone::Danger
+            } else if lint_counts.warnings > 0 {
+                ui::Tone::Warning
+            } else if lint_counts.total() > 0 {
+                ui::Tone::Accent
             } else {
-                pill_bg
-            };
-            let diag_fg = if diag_total > 0 {
-                if self.is_dark {
-                    rgb(0xf9e2af)
-                } else {
-                    rgb(0x9a6700)
-                }
-            } else {
-                bar_fg
+                ui::Tone::Success
             };
 
             right_actions = right_actions
-                .child(
-                    div()
-                        .px(px(9.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(border)
-                        .text_size(px(12.0))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, w, cx| {
-                                this.code_ide.toggle_fold_all(w, cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child(if fold_count > 0 {
-                            "Expand All"
-                        } else {
-                            "Fold All"
-                        }),
-                )
-                .child(
-                    div()
-                        .px(px(9.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(diag_bg)
-                        .border_1()
-                        .border_color(border)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(diag_fg)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.code_ide.toggle_lint_panel(cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child(format!("Diagnostics ({diag_total})")),
-                )
-                .child(
-                    div()
-                        .px(px(9.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(border)
-                        .text_size(px(12.0))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.code_ide.open_search(cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child("Find"),
-                );
+                .child(ui::toolbar_button(
+                    "code-fold",
+                    p,
+                    if fold_count > 0 {
+                        "Expand All"
+                    } else {
+                        "Fold All"
+                    },
+                    cx.listener(|this, _, w, cx| {
+                        this.code_ide.toggle_fold_all(w, cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(ui::toolbar_status_button(
+                    "code-lint",
+                    p,
+                    "Diagnostics",
+                    lint_counts.total(),
+                    diag_tone,
+                    cx.listener(|this, _, _, cx| {
+                        this.code_ide.toggle_lint_panel(cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(ui::toolbar_button(
+                    "code-find",
+                    p,
+                    "Find",
+                    cx.listener(|this, _, _, cx| {
+                        this.code_ide.open_search(cx);
+                        cx.notify();
+                    }),
+                ));
         } else {
             right_actions = right_actions
-                .child(
-                    div()
-                        .px(px(9.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(border)
-                        .text_size(px(12.0))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.typst_studio.toggle_live_preview(cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child(if self.typst_studio.live_preview_on {
-                            "Mode: Live Preview"
-                        } else {
-                            "Mode: Raw Source"
-                        }),
-                )
-                .child(
-                    div()
-                        .px(px(9.0))
-                        .py(px(3.0))
-                        .rounded(px(6.0))
-                        .bg(pill_bg)
-                        .border_1()
-                        .border_color(border)
-                        .text_size(px(12.0))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.typst_studio.open_search(cx);
-                                cx.notify();
-                            }),
-                        )
-                        .child("Find"),
-                );
+                .child(ui::toolbar_button(
+                    "typst-mode",
+                    p,
+                    if self.typst_studio.live_preview_on {
+                        "Raw Source"
+                    } else {
+                        "Live Preview"
+                    },
+                    cx.listener(|this, _, _, cx| {
+                        this.typst_studio.toggle_live_preview(cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(ui::toolbar_button(
+                    "typst-find",
+                    p,
+                    "Find",
+                    cx.listener(|this, _, _, cx| {
+                        this.typst_studio.open_search(cx);
+                        cx.notify();
+                    }),
+                ));
         }
 
-        right_actions = right_actions.child(
-            div()
-                .px(px(9.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .bg(pill_bg)
-                .border_1()
-                .border_color(border)
-                .text_size(px(12.0))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, w, cx| this.toggle_theme(w, cx)),
-                )
-                .child(if self.is_dark { "Light" } else { "Dark" }),
-        );
+        right_actions = right_actions
+            .child(ui::toolbar_divider(p))
+            .child(ui::toolbar_button(
+                "toggle-theme",
+                p,
+                if self.is_dark { "Light" } else { "Dark" },
+                cx.listener(|this, _, w, cx| this.toggle_theme(w, cx)),
+            ));
 
         let mut root = div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(bar_bg)
+            .bg(p.window_bg)
             .font_family(PROSE_FONT)
-            .text_color(bar_fg)
-            // Top playground tab & action bar
+            .text_color(p.fg)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .h(px(38.0))
                     .px(px(12.0))
-                    .py(px(7.0))
+                    .bg(p.titlebar_bg)
                     .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .p(px(3.0))
-                            .rounded(px(8.0))
-                            .bg(tab_track_bg)
-                            .border_1()
-                            .border_color(border)
-                            .child(
-                                div()
-                                    .px(px(11.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(if is_code_tab { active_bg } else { tab_track_bg })
-                                    .text_color(if is_code_tab { active_fg } else { bar_fg })
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, w, cx| {
-                                            this.switch_tab(DemoTab::CodeIde, w, cx);
-                                        }),
-                                    )
-                                    .child("Code IDE (Rust)"),
-                            )
-                            .child(
-                                div()
-                                    .px(px(11.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .bg(if !is_code_tab {
-                                        active_bg
-                                    } else {
-                                        tab_track_bg
-                                    })
-                                    .text_color(if !is_code_tab { active_fg } else { bar_fg })
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, w, cx| {
-                                            this.switch_tab(DemoTab::TypstStudio, w, cx);
-                                        }),
-                                    )
-                                    .child("Typst Studio (Rich)"),
-                            ),
-                    )
+                    .border_color(p.border)
+                    .child(tab_switcher)
                     .child(right_actions),
             )
-            // Active editor instance (both tabs stay mounted in memory preserving edits & undo)
             .child(div().flex_1().w_full().min_h_0().child(if is_code_tab {
                 Editor::new(&self.code_ide.editor).size_full()
             } else {
@@ -358,27 +237,21 @@ impl Render for WebDemoApp {
             }));
 
         if is_code_tab {
-            root = root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(12.0))
-                    .py(px(5.0))
-                    .border_t_1()
-                    .border_color(border)
-                    .text_size(px(11.5))
-                    .text_color(muted)
-                    .child(format!(
-                        "Ln {}, Col {}  ·  {} tokens  ·  {} folded  ·  {} diagnostics",
-                        code_line + 1,
-                        code_col,
-                        token_count,
-                        fold_count,
-                        lint_counts.total()
-                    ))
-                    .child("Hover squiggles for Quick Fix  ·  Mod+Shift+M Panel  ·  F8 Next Issue  ·  Alt+Drag Column"),
-            );
+            root = root.child(ui::status_bar(
+                p,
+                [
+                    format!("Ln {}, Col {}", code_line + 1, code_col),
+                    format!("{token_count} tokens"),
+                    format!("{fold_count} folded"),
+                    format!("{} diagnostics", lint_counts.total()),
+                ],
+                [
+                    "Hover squiggles for Quick Fix",
+                    "Mod+Shift+M Panel",
+                    "F8 Next Issue",
+                    "Alt+Drag Column",
+                ],
+            ));
         }
 
         root

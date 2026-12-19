@@ -1,6 +1,6 @@
 [package]
 name = "damirror"
-version.workspace = true
+version = "0.1.0-alpha.3"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -29,6 +29,7 @@ damirror-lint = { workspace = true, optional = true }
 gpui.workspace = true
 
 [dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["html_reports"] }
 gpui_platform.workspace = true
 
 [[test]]
@@ -41,4 +42,12 @@ harness = false
 
 [[test]]
 name = "regressions"
+harness = false
+
+[[test]]
+name = "e2e_interactive"
+harness = false
+
+[[bench]]
+name = "editor_bench"
 harness = false
