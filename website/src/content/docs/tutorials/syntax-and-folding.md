@@ -71,7 +71,9 @@ let ini_language = language_fn(|doc: &Text| {
 });
 ```
 
-Every language automatically populates a structured **`SyntaxTree`** queryable via `syntax_tree(&state)` (`node_at(pos)`, `ancestors(pos)`, `enclosing_of_kind(pos, "BraceBlock")`). If you are integrating a full parser like `tree-sitter` or `typst-syntax`, implement `SyntaxProvider` and override `parse_tree(...)` using `SyntaxTreeBuilder` to supply your full AST.
+Every language automatically populates a structured **`SyntaxTree`** queryable via `syntax_tree(&state)` (`node_at(pos)`, `ancestors(pos)`, `enclosing_of_kind(pos, "BraceBlock")`). To connect an incremental parser, implement `SyntaxProvider` and override `parse_incremental(...)` (or use `async_language()` with `set_syntax_spec(...)` to push results from a background worker). Custom dotted tags via `HighlightTag::custom("function.method.async")` fall back progressively when matched against a `HighlightStyle`.
+
+For Tree-sitter grammars specifically, use the official [`damirror-tree-sitter`](../tree-sitter/) plugin rather than writing the bridge by hand.
 
 ## Brackets, Smart Indentation & Folding
 

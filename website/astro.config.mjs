@@ -51,6 +51,7 @@ export default defineConfig({
             { label: '4. Autocomplete & Search', slug: 'tutorials/autocomplete-and-search' },
             { label: '5. Syntax Highlighting & Folding', slug: 'tutorials/syntax-and-folding' },
             { label: '6. Diagnostics & Quick Fixes', slug: 'tutorials/diagnostics-and-linting' },
+            { label: '7. Tree-sitter Languages', slug: 'tutorials/tree-sitter' },
           ],
         },
         {

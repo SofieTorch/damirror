@@ -88,6 +88,7 @@ jobs:
       - name: Run unit, property, and deterministic fuzz tests
         run: |
           cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+          cargo test -p damirror-tree-sitter --all-features
           cargo test -p damirror --test fuzz_state_machine
 
       - name: Run release performance scaling guards
@@ -107,6 +108,7 @@ jobs:
           cargo check -p damirror --no-default-features --features search --lib
           cargo check -p damirror --no-default-features --features language --lib
           cargo check -p damirror --no-default-features --features lint --lib
+          cargo check -p damirror --no-default-features --features tree-sitter --lib
           cargo check -p damirror --all-features --lib
 
       - name: Check wasm32-unknown-unknown compatibility (all published crates)
@@ -169,6 +171,7 @@ jobs:
           IGNORE_RE='(tests|examples|benches|tools)/'
 
           cargo llvm-cov --no-report -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+          cargo llvm-cov --no-report -p damirror-tree-sitter --all-features
           cargo llvm-cov --no-report -p damirror --test fuzz_state_machine
 
           cargo llvm-cov report --ignore-filename-regex "${IGNORE_RE}" --lcov --output-path lcov.info

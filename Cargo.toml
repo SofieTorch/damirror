@@ -9,6 +9,7 @@ members = [
     "plugins/damirror-search",
     "plugins/damirror-language",
     "plugins/damirror-lint",
+    "plugins/damirror-tree-sitter",
     "tools/e2e-inspector",
 ]
 exclude = ["website/demo-wasm"]
@@ -30,6 +31,7 @@ damirror-autocomplete = { version = "0.1.0-alpha.3", path = "plugins/damirror-au
 damirror-search = { version = "0.1.0-alpha.3", path = "plugins/damirror-search" }
 damirror-language = { version = "0.1.0-alpha.3", path = "plugins/damirror-language" }
 damirror-lint = { version = "0.1.0-alpha.3", path = "plugins/damirror-lint" }
+damirror-tree-sitter = { version = "0.1.0-alpha.3", path = "plugins/damirror-tree-sitter" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 ropey = "1.6"

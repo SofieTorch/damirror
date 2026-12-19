@@ -15,6 +15,8 @@ pub use damirror_lint as lint;
 #[cfg(feature = "search")]
 pub use damirror_search as search;
 pub use damirror_state as state;
+#[cfg(feature = "tree-sitter")]
+pub use damirror_tree_sitter as tree_sitter;
 pub use damirror_view as view;
 
 pub use damirror_state::{
@@ -99,6 +101,12 @@ pub use damirror_lint::{
     lint_decorations, lint_field, lint_gutter, lint_keymap, lint_tooltip, linter, linter_fn,
     next_diagnostic, next_diagnostic_spec, open_lint_panel, previous_diagnostic,
     previous_diagnostic_spec, set_diagnostics_spec, toggle_lint_panel,
+};
+
+#[cfg(feature = "tree-sitter")]
+pub use damirror_tree_sitter::{
+    TreeSitterConfig, TreeSitterFoldService, TreeSitterIndentService, TreeSitterProvider,
+    TreeSitterSession, tree_sitter_language,
 };
 
 /// Batteries-included starter preset mirroring CodeMirror 6's `basicSetup`:

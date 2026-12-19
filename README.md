@@ -104,7 +104,7 @@ xcodebuild -downloadComponent MetalToolchain
 - **Public plugin boundary.** Default keybindings, undo/redo, search, autocomplete, language support, and linting all live in separate crates that depend only on public APIs. Third-party plugins have the same access as the official ones.
 - **Live reconfiguration.** Any extension wrapped in a `Compartment` can be swapped at runtime (switching themes, toggling read-only mode, changing languages) while keeping cursor position, scroll offset, and undo history intact.
 - **Mixed plain text and GPUI widgets.** Plugins can style ranges, hide markup when unfocused, embed interactive GPUI elements inline or as full-width blocks, render text or widgets in gutter columns, dock panels above or below the editor, and anchor floating tooltips.
-- **Desktop and WebAssembly.** Published crates have no web or JavaScript dependencies and compile to `wasm32-unknown-unknown`.
+- **Desktop and WebAssembly.** Core crates and default plugins are pure Rust with no web or JavaScript dependencies and compile to `wasm32-unknown-unknown`. Optional C-backed Tree-sitter grammars live in a separate opt-in crate (`damirror-tree-sitter`).
 
 ---
 
@@ -123,7 +123,8 @@ Most applications only need the top-level `damirror` crate, which enables the of
 | Crate | Description |
 | :--- | :--- |
 | [`damirror-commands`](plugins/damirror-commands) | Default editing and navigation shortcuts, line moving and commenting, and coalescing undo/redo history. |
-| [`damirror-language`](plugins/damirror-language) | Parser-agnostic syntax highlighting and syntax trees, built-in Rust & Typst support, bracket matching, auto-closing, pluggable indentation, and code folding. |
+| [`damirror-language`](plugins/damirror-language) | Parser-agnostic syntax highlighting and syntax trees, built-in pure-Rust Rust & Typst tokenizers, bracket matching, auto-closing, pluggable indentation, and code folding. |
+| [`damirror-tree-sitter`](plugins/damirror-tree-sitter) | Opt-in incremental Tree-sitter support for any grammar, with feature-gated Rust, JSON, Python, and Markdown presets, AST folding, and syntax-aware indentation. |
 | [`damirror-lint`](plugins/damirror-lint) | Synchronous and async/LSP diagnostics, wavy underlines, hover quick fixes, severity gutter, and docked problems panel. |
 | [`damirror-autocomplete`](plugins/damirror-autocomplete) | Pluggable completion and slash-command popup with keyboard navigation. |
 | [`damirror-search`](plugins/damirror-search) | Docked Find & Replace bar, match highlights, selection-match highlights, and multi-cursor Select Next Occurrence. |
@@ -149,11 +150,14 @@ cargo test
 # Headless crate tests only (no GPU window)
 cargo test -p damirror-state -p damirror-view -p damirror-commands \
   -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+cargo test -p damirror-tree-sitter --all-features
 
 # Checks matching CI
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo check --target wasm32-unknown-unknown --workspace --lib
+cargo check --target wasm32-unknown-unknown -p damirror-state -p damirror-view \
+  -p damirror-commands -p damirror-autocomplete -p damirror-search \
+  -p damirror-language -p damirror-lint -p damirror --lib
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 # Local documentation site

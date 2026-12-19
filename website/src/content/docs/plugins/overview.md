@@ -3,7 +3,7 @@ title: Official Plugin Crates
 description: What each official plugin crate gives your editor, and how to structure your own third-party plugins.
 ---
 
-Every official plugin lives in its own crate under `plugins/` and depends strictly on the public APIs of `damirror-state` and `damirror-view`. Everything below is enabled by default through the top-level `damirror` crate, or can be picked individually.
+Every official plugin lives in its own crate under `plugins/` and depends strictly on the public APIs of `damirror-state` and `damirror-view`. The five pure-Rust plugins are enabled by default through the top-level `damirror` crate; `damirror-tree-sitter` is opt-in so default builds and WebAssembly stay free of C dependencies.
 
 ## `damirror-commands`
 
@@ -19,6 +19,13 @@ Language-aware editing that works with any parser and compiles cleanly to WebAss
 - **Syntax highlighting & structured syntax trees** — Plug in any tokenizer or parser (`tree-sitter`, `typst-syntax`, or your own lexer) to populate both semantic highlight tokens and an arena-backed `SyntaxTree` (`syntax_tree(&state)`). Includes built-in pure-Rust `rust_language()` and `typst_language()` with automatic Dark/Light color palettes.
 - **Brackets & smart indentation** — `bracket_matching()` highlights matching `()`/`[]`/`{}` pairs (and flags unmatched ones), `close_brackets()` auto-closes pairs and skips over closers, and `auto_indent()` pairs with a pluggable `IndentService` (`get_indentation`, `indent_line_spec`).
 - **Clickable code folding** — `code_folding()` adds clickable `▾`/`▸` gutter arrows, clickable `⋯ N lines` fold pills, automatic cursor skipping over folded regions, and folding shortcuts (`Mod+Shift+[/]`).
+
+## `damirror-tree-sitter` *(opt-in)*
+
+Incremental Tree-sitter language support for native desktop builds (compiles C grammars via `cc`, so it is off by default in `damirror`):
+- **Any grammar** — Connect any `tree_sitter::Language` and `highlights.scm` via `TreeSitterConfig`, with optional `folds.scm` / AST fold node kinds, indent node kinds, inline injections, and custom capture mappers.
+- **Bundled presets** — Feature-gated `rust()`, `json()`, `python()`, and `markdown()` (block + inline injection) extensions.
+- **Incremental & async-ready** — Updates the Tree-sitter tree from `ChangeSet`s, re-queries only changed byte ranges, and exposes `TreeSitterSession` for off-UI-thread parsing with `async_language()`.
 
 ## `damirror-lint`
 

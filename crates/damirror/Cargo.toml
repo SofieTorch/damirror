@@ -17,6 +17,11 @@ autocomplete = ["dep:damirror-autocomplete"]
 search = ["commands", "dep:damirror-search"]
 language = ["dep:damirror-language"]
 lint = ["dep:damirror-lint"]
+tree-sitter = ["language", "dep:damirror-tree-sitter"]
+tree-sitter-rust = ["tree-sitter", "damirror-tree-sitter/rust"]
+tree-sitter-json = ["tree-sitter", "damirror-tree-sitter/json"]
+tree-sitter-python = ["tree-sitter", "damirror-tree-sitter/python"]
+tree-sitter-markdown = ["tree-sitter", "damirror-tree-sitter/markdown"]
 
 [dependencies]
 damirror-state.workspace = true
@@ -26,6 +31,7 @@ damirror-autocomplete = { workspace = true, optional = true }
 damirror-search = { workspace = true, optional = true }
 damirror-language = { workspace = true, optional = true }
 damirror-lint = { workspace = true, optional = true }
+damirror-tree-sitter = { workspace = true, optional = true }
 gpui.workspace = true
 
 [dev-dependencies]
