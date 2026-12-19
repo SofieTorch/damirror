@@ -1,2 +1,2 @@
-window.ALL_CRATES = ["damirror","damirror_autocomplete","damirror_commands","damirror_language","damirror_lint","damirror_search","damirror_state","damirror_view"];
-//{"start":21,"fragment_lengths":[10,24,20,20,16,18,17,16]}
+window.ALL_CRATES = ["damirror","damirror_autocomplete","damirror_commands","damirror_language","damirror_lint","damirror_search","damirror_state","damirror_view","e2e_inspector"];
+//{"start":21,"fragment_lengths":[10,24,20,20,16,18,17,16,16]}
