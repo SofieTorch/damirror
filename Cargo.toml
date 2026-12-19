@@ -23,13 +23,13 @@ keywords = ["gpui", "editor", "codemirror", "text-editor", "rich-text"]
 categories = ["gui", "text-editors"]
 
 [workspace.dependencies]
-damirror-state = { version = "0.1.0-alpha.2", path = "crates/damirror-state" }
-damirror-view = { version = "0.1.0-alpha.2", path = "crates/damirror-view" }
-damirror-commands = { version = "0.1.0-alpha.2", path = "plugins/damirror-commands" }
-damirror-autocomplete = { version = "0.1.0-alpha.2", path = "plugins/damirror-autocomplete" }
-damirror-search = { version = "0.1.0-alpha.2", path = "plugins/damirror-search" }
-damirror-language = { version = "0.1.0-alpha.2", path = "plugins/damirror-language" }
-damirror-lint = { version = "0.1.0-alpha.2", path = "plugins/damirror-lint" }
+damirror-state = { version = "0.1.0-alpha.3", path = "crates/damirror-state" }
+damirror-view = { version = "0.1.0-alpha.3", path = "crates/damirror-view" }
+damirror-commands = { version = "0.1.0-alpha.3", path = "plugins/damirror-commands" }
+damirror-autocomplete = { version = "0.1.0-alpha.3", path = "plugins/damirror-autocomplete" }
+damirror-search = { version = "0.1.0-alpha.3", path = "plugins/damirror-search" }
+damirror-language = { version = "0.1.0-alpha.3", path = "plugins/damirror-language" }
+damirror-lint = { version = "0.1.0-alpha.3", path = "plugins/damirror-lint" }
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 ropey = "1.6"
