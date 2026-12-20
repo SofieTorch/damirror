@@ -16,7 +16,7 @@ use gpui::{Window, px};
 
 use crate::decoration::{Decoration, DecorationsFacet};
 use crate::display_map::{
-    BlockPlan, LineProjection, collect_inline_decorations, skip_atomic_ranges_with,
+    BlockPlan, LineProjection, collect_inline_decorations, skip_atomic_ranges_in_sets,
 };
 use crate::layout::{LaidOutLine, LayoutSnapshot, collect_line_decorations, shape_line_auto};
 use crate::theme::{LineWrapping, ThemeFacet};
@@ -140,7 +140,29 @@ pub fn move_vertically_spec_with_decorations(
     let steps = row_steps.max(1);
     let doc = state.doc();
     let line_count = doc.len_lines();
-    let block_plan = BlockPlan::build(doc, decorations);
+
+    // Build `BlockPlan` scoped to the cursor line window (instead of scanning 50k+ folds globally)
+    // whenever a single cursor moves within a bounded span; fall back to full build only if cursors
+    // span the entire document or step huge distances.
+    let block_plan = if line_count > 0 {
+        let mut min_line = usize::MAX;
+        let mut max_line = 0usize;
+        for r in state.selection().ranges() {
+            let l = doc.line_of_byte(r.head);
+            min_line = min_line.min(l);
+            max_line = max_line.max(l);
+        }
+        let margin = steps.saturating_add(64);
+        let from_line = min_line.saturating_sub(margin);
+        let to_line = max_line.saturating_add(margin).min(line_count - 1);
+        BlockPlan::build_in_range(
+            doc,
+            decorations,
+            doc.line_info(from_line).from..doc.line_info(to_line).to_with_newline,
+        )
+    } else {
+        BlockPlan::default()
+    };
 
     let new_ranges: Vec<SelectionRange> = state
         .selection()
@@ -293,7 +315,7 @@ pub fn move_vertically_spec_with_decorations(
                 let abs = if block_plan.replacement_at_line(cur_line_idx).is_some() {
                     target_info.from
                 } else {
-                    skip_atomic_ranges_with(state, decorations, start_offset, raw_abs, !down)
+                    skip_atomic_ranges_in_sets(state, decorations, raw_abs, !down)
                 };
                 (abs, affinity, Some(f32::from(goal_x)))
             };
@@ -378,17 +400,24 @@ pub fn move_to_visual_line_boundary_spec_with_decorations(
                 .saturating_sub(line_info.from)
                 .min(line_info.len_bytes());
             let sub_row = laid.sub_row_for_local_offset(local, range.affinity);
-            let row = &laid.rows()[sub_row];
-
-            let (target, affinity) = if to_end {
-                let aff = if row.ends_with_soft_wrap {
-                    Affinity::Upstream
+            let rows = laid.rows();
+            let (target, affinity) = if let Some(row) = rows.get(sub_row) {
+                let row_start = row.local_range.start.min(line_info.len_bytes());
+                let row_end = row.local_range.end.min(line_info.len_bytes());
+                if to_end {
+                    let aff = if row.ends_with_soft_wrap {
+                        Affinity::Upstream
+                    } else {
+                        Affinity::Downstream
+                    };
+                    (line_info.from + row_end, aff)
                 } else {
-                    Affinity::Downstream
-                };
-                (line_info.from + row.local_range.end, aff)
+                    (line_info.from + row_start, Affinity::Downstream)
+                }
+            } else if to_end {
+                (line_info.to, Affinity::Downstream)
             } else {
-                (line_info.from + row.local_range.start, Affinity::Downstream)
+                (line_info.from, Affinity::Downstream)
             };
 
             if extend {
@@ -435,11 +464,13 @@ pub fn visual_line_range_at(
         .saturating_sub(line_info.from)
         .min(line_info.len_bytes());
     let sub_row = laid.sub_row_for_local_offset(local, affinity);
-    let row = &laid.rows()[sub_row];
-
-    let start = line_info.from + row.local_range.start;
-    let end = line_info.from + row.local_range.end;
-    start..end
+    if let Some(row) = laid.rows().get(sub_row) {
+        let start = line_info.from + row.local_range.start.min(line_info.len_bytes());
+        let end = line_info.from + row.local_range.end.min(line_info.len_bytes());
+        start..end.max(start)
+    } else {
+        line_info.from..line_info.to
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -463,50 +494,80 @@ fn char_class(c: char) -> CharClass {
     }
 }
 
-/// Computes the byte range of the word/token under `offset` (used for double-click selection).
+/// Streams the character immediately starting at `byte_pos` directly from `doc`'s rope
+/// chunks in `O(log N)` with zero heap allocation (safe on 100 MB single-line files).
+#[inline]
+fn char_at_byte(doc: &Text, byte_pos: usize) -> Option<char> {
+    if byte_pos >= doc.len_bytes() {
+        return None;
+    }
+    let (chunk, chunk_start, _, _) = doc.rope().chunk_at_byte(byte_pos);
+    chunk[byte_pos - chunk_start..].chars().next()
+}
+
+/// Streams the character immediately preceding `byte_pos` (returning `(char_start, ch)`)
+/// directly from `doc`'s rope chunks in `O(log N)` with zero heap allocation.
+#[inline]
+fn prev_char_before_byte(doc: &Text, byte_pos: usize) -> Option<(usize, char)> {
+    if byte_pos == 0 {
+        return None;
+    }
+    let (chunk, chunk_start, _, _) = doc.rope().chunk_at_byte(byte_pos - 1);
+    let rel_end = (byte_pos - chunk_start).min(chunk.len());
+    let ch = chunk[..rel_end].chars().next_back()?;
+    Some((byte_pos - ch.len_utf8(), ch))
+}
+
+/// Computes the byte range of the word/token under `offset` (used for double-click selection)
+/// in `O(word_len)` time with zero full-line allocation.
 pub fn word_range_at(doc: &Text, offset: usize) -> Range<usize> {
+    const MAX_WORD_SCAN_BYTES: usize = 4_096;
     let offset = doc.floor_char_boundary(offset.min(doc.len_bytes()));
     let line = doc.line_info_at(offset);
-    let text = doc.line_text(line.index);
-    if text.is_empty() {
+    if line.from >= line.to {
         return line.from..line.from;
     }
 
-    let local = offset.saturating_sub(line.from).min(text.len());
-    let local = if local == text.len() && local > 0 {
-        let mut i = local - 1;
-        while i > 0 && !text.is_char_boundary(i) {
-            i -= 1;
+    let pivot_pos = if offset >= line.to {
+        match prev_char_before_byte(doc, line.to) {
+            Some((p, _)) if p >= line.from => p,
+            _ => return line.from..line.from,
         }
-        i
     } else {
-        local
+        offset.max(line.from)
     };
 
-    let Some(pivot) = text[local..].chars().next() else {
+    let Some(pivot) = char_at_byte(doc, pivot_pos) else {
         return line.from..line.from;
     };
     let cls = char_class(pivot);
 
-    let mut start = local;
-    for (idx, ch) in text[..local].char_indices().rev() {
-        if char_class(ch) == cls {
-            start = idx;
+    let min_start = pivot_pos.saturating_sub(MAX_WORD_SCAN_BYTES).max(line.from);
+    let mut start = pivot_pos;
+    while start > min_start {
+        if let Some((prev_pos, ch)) = prev_char_before_byte(doc, start)
+            && prev_pos >= line.from
+            && char_class(ch) == cls
+        {
+            start = prev_pos;
         } else {
             break;
         }
     }
 
-    let mut end = local;
-    for (rel_idx, ch) in text[local..].char_indices() {
-        if char_class(ch) == cls {
-            end = local + rel_idx + ch.len_utf8();
+    let max_end = pivot_pos.saturating_add(MAX_WORD_SCAN_BYTES).min(line.to);
+    let mut end = pivot_pos;
+    while end < max_end {
+        if let Some(ch) = char_at_byte(doc, end)
+            && char_class(ch) == cls
+        {
+            end = (end + ch.len_utf8()).min(line.to);
         } else {
             break;
         }
     }
 
-    (line.from + start)..(line.from + end)
+    start..end
 }
 
 /// Computes the byte range of the logical line at `offset` including any trailing newline
@@ -515,8 +576,9 @@ pub fn line_range_at(doc: &Text, offset: usize) -> Range<usize> {
     doc.line_info_at(offset).range_with_newline()
 }
 
-/// Finds the previous word boundary before `offset`.
+/// Finds the previous word boundary before `offset` in `O(word_len)` time with zero allocation.
 pub fn prev_word_boundary(doc: &Text, offset: usize) -> usize {
+    const MAX_WORD_SCAN_BYTES: usize = 4_096;
     let offset = doc.floor_char_boundary(offset.min(doc.len_bytes()));
     if offset == 0 {
         return 0;
@@ -526,33 +588,43 @@ pub fn prev_word_boundary(doc: &Text, offset: usize) -> usize {
         return doc.prev_grapheme(offset);
     }
 
-    let prefix = doc.slice_str(line.from..offset);
-    let mut chars = prefix.char_indices().rev().peekable();
-
-    while let Some(&(_, ch)) = chars.peek() {
-        if char_class(ch) == CharClass::Whitespace {
-            chars.next();
+    let min_pos = offset.saturating_sub(MAX_WORD_SCAN_BYTES).max(line.from);
+    let mut pos = offset;
+    while pos > min_pos {
+        if let Some((prev_pos, ch)) = prev_char_before_byte(doc, pos)
+            && prev_pos >= line.from
+            && char_class(ch) == CharClass::Whitespace
+        {
+            pos = prev_pos;
         } else {
             break;
         }
     }
 
-    let Some((mut boundary, first_ch)) = chars.next() else {
+    let Some((mut boundary, first_ch)) = prev_char_before_byte(doc, pos) else {
         return line.from;
     };
+    if boundary < line.from {
+        return line.from;
+    }
     let target_class = char_class(first_ch);
-    for (idx, ch) in chars {
-        if char_class(ch) == target_class {
-            boundary = idx;
+    let min_word = boundary.saturating_sub(MAX_WORD_SCAN_BYTES).max(line.from);
+    while boundary > min_word {
+        if let Some((prev_pos, ch)) = prev_char_before_byte(doc, boundary)
+            && prev_pos >= line.from
+            && char_class(ch) == target_class
+        {
+            boundary = prev_pos;
         } else {
             break;
         }
     }
-    line.from + boundary
+    boundary
 }
 
-/// Finds the next word boundary after `offset`.
+/// Finds the next word boundary after `offset` in `O(word_len)` time with zero allocation.
 pub fn next_word_boundary(doc: &Text, offset: usize) -> usize {
+    const MAX_WORD_SCAN_BYTES: usize = 4_096;
     let len = doc.len_bytes();
     let offset = doc.floor_char_boundary(offset.min(len));
     if offset >= len {
@@ -563,30 +635,37 @@ pub fn next_word_boundary(doc: &Text, offset: usize) -> usize {
         return doc.next_grapheme(offset);
     }
 
-    let suffix = doc.slice_str(offset..line.to);
-    let mut chars = suffix.char_indices().peekable();
-
-    while let Some(&(_, ch)) = chars.peek() {
-        if char_class(ch) == CharClass::Whitespace {
-            chars.next();
+    let max_ws = offset.saturating_add(MAX_WORD_SCAN_BYTES).min(line.to);
+    let mut pos = offset;
+    while pos < max_ws {
+        if let Some(ch) = char_at_byte(doc, pos)
+            && char_class(ch) == CharClass::Whitespace
+        {
+            pos = (pos + ch.len_utf8()).min(line.to);
         } else {
             break;
         }
     }
 
-    let Some((first_idx, first_ch)) = chars.next() else {
+    if pos >= line.to {
+        return line.to;
+    }
+    let Some(first_ch) = char_at_byte(doc, pos) else {
         return line.to;
     };
     let target_class = char_class(first_ch);
-    let mut end = first_idx + first_ch.len_utf8();
-    for (idx, ch) in chars {
-        if char_class(ch) == target_class {
-            end = idx + ch.len_utf8();
+    let mut end = (pos + first_ch.len_utf8()).min(line.to);
+    let max_word = end.saturating_add(MAX_WORD_SCAN_BYTES).min(line.to);
+    while end < max_word {
+        if let Some(ch) = char_at_byte(doc, end)
+            && char_class(ch) == target_class
+        {
+            end = (end + ch.len_utf8()).min(line.to);
         } else {
             break;
         }
     }
-    offset + end
+    end
 }
 
 /// Pure structural visual-row step over an arbitrary slice of pre-computed row widths/ranges

@@ -25,8 +25,9 @@ pub use state::{
     set_diagnostics_spec,
 };
 pub use ui::{
-    close_lint_panel, lint, lint_decorations, lint_gutter, lint_keymap, lint_tooltip,
-    next_diagnostic, open_lint_panel, previous_diagnostic, toggle_lint_panel,
+    DEFAULT_ASYNC_LINT_DELAY, async_linter, async_linter_fn, close_lint_panel, lint,
+    lint_decorations, lint_gutter, lint_keymap, lint_tooltip, next_diagnostic, open_lint_panel,
+    previous_diagnostic, toggle_lint_panel,
 };
 
 #[cfg(test)]
@@ -198,5 +199,61 @@ mod tests {
             .unwrap()
             .into_state();
         assert!(cleared.field::<LintField>().diagnostics().is_empty());
+    }
+
+    #[test]
+    fn async_diagnostics_isolate_sources_remap_across_edits_and_prune_on_compartment_removal() {
+        use crate::state::{AsyncLinterIdsFacet, SetAsyncDiagnostics};
+        use damirror_state::{Compartment, Extension, facet_of};
+
+        let slot = Compartment::new();
+        let state = EditorState::create(
+            "alpha beta gamma",
+            (
+                lint(),
+                facet_of::<AsyncLinterIdsFacet>(10u64),
+                slot.of(facet_of::<AsyncLinterIdsFacet>(20u64)),
+            ),
+        );
+
+        // Push global LSP diagnostics + two distinct async plugin streams.
+        let state = state
+            .update(
+                TransactionSpec::new()
+                    .effect(SetDiagnostics(vec![Diagnostic::info(0..5, "lsp alpha")]))
+                    .effect(SetAsyncDiagnostics {
+                        plugin_id: 10,
+                        diagnostics: vec![Diagnostic::warning(6..10, "async 10 beta")],
+                    })
+                    .effect(SetAsyncDiagnostics {
+                        plugin_id: 20,
+                        diagnostics: vec![Diagnostic::error(11..16, "async 20 gamma")],
+                    }),
+            )
+            .unwrap()
+            .into_state();
+        assert_eq!(state.field::<LintField>().diagnostics().len(), 3);
+
+        // Replacing `beta` (6..10) immediately prunes plugin 10's diagnostic while remapping
+        // plugin 20's diagnostic (`gamma` shifts +2 bytes from 11..16 to 13..18).
+        let edited = state
+            .update(TransactionSpec::new().replace(6..10, "BETA!!"))
+            .unwrap()
+            .into_state();
+        let diags = edited.field::<LintField>().diagnostics();
+        assert_eq!(diags.len(), 2);
+        assert_eq!(diags[0].message, "lsp alpha");
+        assert_eq!(diags[1].message, "async 20 gamma");
+        assert_eq!(diags[1].range, 13..18);
+
+        // Removing plugin 20 via Compartment immediately prunes its diagnostics without
+        // disturbing external pushed `SetDiagnostics`.
+        let removed = edited
+            .update(TransactionSpec::new().raw_effect(slot.reconfigure(Extension::empty())))
+            .unwrap()
+            .into_state();
+        let diags = removed.field::<LintField>().diagnostics();
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].message, "lsp alpha");
     }
 }

@@ -189,9 +189,18 @@ impl<T> RangeSet<T> {
         }
     }
 
-    /// Builds a `RangeSet` from an iterator of entries, sorting them into canonical order.
+    /// Builds a `RangeSet` from an iterator of entries, normalizing `from <= to` and
+    /// sorting them into canonical order.
     pub fn of(entries: impl IntoIterator<Item = RangeEntry<T>>) -> Self {
-        let mut vec: Vec<RangeEntry<T>> = entries.into_iter().collect();
+        let mut vec: Vec<RangeEntry<T>> = entries
+            .into_iter()
+            .map(|mut e| {
+                if e.to < e.from {
+                    e.to = e.from;
+                }
+                e
+            })
+            .collect();
         vec.sort_by_key(|e| (e.from, e.start_side, e.to, e.end_side));
         Self {
             inner: Arc::new(RangeSetInner::from_sorted(vec)),
@@ -214,7 +223,9 @@ impl<T> RangeSet<T> {
     /// directly on this immutable `RangeSet` so repeated frames check it in `O(1)`.
     #[inline]
     pub fn cached_flag(&self, bit: u8, compute: impl FnOnce() -> bool) -> bool {
-        debug_assert!(bit < 32, "RangeSet::cached_flag bit index must be < 32");
+        if bit >= 32 {
+            return compute();
+        }
         let mask = 1u32 << bit;
         if (self.inner.flags_init.load(Ordering::Acquire) & mask) != 0 {
             return (self.inner.flags_val.load(Ordering::Relaxed) & mask) != 0;
@@ -239,6 +250,16 @@ impl<T> RangeSet<T> {
     /// sublinear even when a document-wide span is present.
     pub fn iter_between(&self, from: usize, to: usize) -> RangeSetBetweenIter<'_, T> {
         let entries = &self.inner.entries;
+        if from > to {
+            return RangeSetBetweenIter {
+                entries,
+                block_max_to: &self.inner.block_max_to,
+                superblock_max_to: &self.inner.superblock_max_to,
+                idx: 0,
+                end_idx: 0,
+                from,
+            };
+        }
         let end_idx = entries.partition_point(|e| e.from <= to);
         RangeSetBetweenIter {
             entries,
@@ -264,27 +285,26 @@ impl<T> RangeSet<T> {
 
         let table = changes.build_map_table();
         let mut from_hint = 0usize;
-        let mut mapped = Vec::with_capacity(self.inner.entries.len());
+        let mut mapped: Vec<RangeEntry<T>> = Vec::with_capacity(self.inner.entries.len());
+        let mut already_sorted = true;
 
         for entry in self.inner.entries.iter() {
-            if entry.point {
+            let next_entry = if entry.point {
                 let assoc = if entry.start_side < 0 {
                     Assoc::Before
                 } else {
                     Assoc::After
                 };
-                if let Some(pos) =
-                    table.map_pos_monotonic(&mut from_hint, entry.from, assoc, MapMode::TrackDel)
-                {
-                    mapped.push(RangeEntry {
+                table
+                    .map_pos_monotonic(&mut from_hint, entry.from, assoc, MapMode::TrackDel)
+                    .map(|pos| RangeEntry {
                         from: pos,
                         to: pos,
                         start_side: entry.start_side,
                         end_side: entry.end_side,
                         point: true,
                         value: entry.value.clone(),
-                    });
-                }
+                    })
             } else {
                 let start_assoc = if entry.start_side < 0 {
                     Assoc::Before
@@ -302,20 +322,31 @@ impl<T> RangeSet<T> {
                 let new_to = table
                     .map_pos_from(from_hint, entry.to, end_assoc, MapMode::Simple)
                     .expect("MapMode::Simple always yields Some");
-                if new_from < new_to {
-                    mapped.push(RangeEntry {
-                        from: new_from,
-                        to: new_to,
-                        start_side: entry.start_side,
-                        end_side: entry.end_side,
-                        point: false,
-                        value: entry.value.clone(),
-                    });
+                (new_from < new_to).then(|| RangeEntry {
+                    from: new_from,
+                    to: new_to,
+                    start_side: entry.start_side,
+                    end_side: entry.end_side,
+                    point: false,
+                    value: entry.value.clone(),
+                })
+            };
+
+            if let Some(ne) = next_entry {
+                if already_sorted
+                    && let Some(prev) = mapped.last()
+                    && (prev.from, prev.start_side, prev.to, prev.end_side)
+                        > (ne.from, ne.start_side, ne.to, ne.end_side)
+                {
+                    already_sorted = false;
                 }
+                mapped.push(ne);
             }
         }
 
-        mapped.sort_by_key(|e| (e.from, e.start_side, e.to, e.end_side));
+        if !already_sorted {
+            mapped.sort_by_key(|e| (e.from, e.start_side, e.to, e.end_side));
+        }
         Self {
             inner: Arc::new(RangeSetInner::from_sorted(mapped)),
         }
@@ -346,6 +377,7 @@ impl<T> RangeSet<T> {
 /// already pushed in sorted order.
 pub struct RangeSetBuilder<T> {
     entries: Vec<RangeEntry<T>>,
+    is_sorted: bool,
 }
 
 impl<T> Default for RangeSetBuilder<T> {
@@ -358,28 +390,38 @@ impl<T> RangeSetBuilder<T> {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            is_sorted: true,
         }
     }
 
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             entries: Vec::with_capacity(cap),
+            is_sorted: true,
         }
     }
 
-    /// Pushes `entry`. Panics in debug mode if out of canonical sorted order.
-    pub fn add(&mut self, entry: RangeEntry<T>) {
-        if let Some(prev) = self.entries.last() {
-            debug_assert!(
-                (prev.from, prev.start_side, prev.to, prev.end_side)
-                    <= (entry.from, entry.start_side, entry.to, entry.end_side),
-                "RangeSetBuilder::add requires entries in sorted order; use RangeSet::of for unsorted input"
-            );
+    /// Pushes `entry`, normalizing `from <= to` and preserving canonical sort order safely
+    /// even if callers push unsorted entries in release builds.
+    pub fn add(&mut self, mut entry: RangeEntry<T>) {
+        if entry.to < entry.from {
+            entry.to = entry.from;
+        }
+        if self.is_sorted
+            && let Some(prev) = self.entries.last()
+            && (prev.from, prev.start_side, prev.to, prev.end_side)
+                > (entry.from, entry.start_side, entry.to, entry.end_side)
+        {
+            self.is_sorted = false;
         }
         self.entries.push(entry);
     }
 
-    pub fn finish(self) -> RangeSet<T> {
+    pub fn finish(mut self) -> RangeSet<T> {
+        if !self.is_sorted {
+            self.entries
+                .sort_by_key(|e| (e.from, e.start_side, e.to, e.end_side));
+        }
         RangeSet {
             inner: Arc::new(RangeSetInner::from_sorted(self.entries)),
         }

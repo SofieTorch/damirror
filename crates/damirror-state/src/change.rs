@@ -3,9 +3,15 @@
 
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::text::Text;
+
+#[inline]
+fn empty_arc_str() -> Arc<str> {
+    static EMPTY: OnceLock<Arc<str>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from("")))
+}
 
 /// Association bias when mapping a position across a change boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,6 +48,8 @@ pub enum ChangeError {
     NotCharBoundary { offset: usize },
     /// Document length mismatch when applying or composing changes.
     LengthMismatch { expected: usize, actual: usize },
+    /// Byte length arithmetic overflowed `usize`.
+    LengthOverflow,
 }
 
 impl fmt::Display for ChangeError {
@@ -67,6 +75,9 @@ impl fmt::Display for ChangeError {
                     f,
                     "document length mismatch: expected {expected}, got {actual}"
                 )
+            }
+            Self::LengthOverflow => {
+                write!(f, "document byte length overflowed usize")
             }
         }
     }
@@ -106,7 +117,7 @@ impl ChangeSpec {
         Self {
             from: range.start,
             to: range.end,
-            insert: Arc::from(""),
+            insert: empty_arc_str(),
         }
     }
 }
@@ -267,9 +278,10 @@ impl ChangeDesc {
     }
 
     /// Builds a prefix-indexed lookup table over this `ChangeDesc` so bulk mapping
-    /// (such as [`RangeSet::map`](crate::RangeSet::map)) runs in `O(N + C)` / `O(N log C)`
-    /// instead of `O(N * C)`.
-    pub(crate) fn build_map_table(&self) -> ChangeDescTable {
+    /// (such as [`RangeSet::map`](crate::RangeSet::map), multi-cursor selection mapping,
+    /// and plugin diagnostic/fold remapping) runs in `O(N + C)` / `O(N log C)` instead
+    /// of `O(N * C)`.
+    pub fn build_map_table(&self) -> ChangeDescTable {
         let mut rows = Vec::with_capacity(self.sections.len());
         let mut old_pos = 0usize;
         let mut new_pos = 0usize;
@@ -300,16 +312,24 @@ struct ChangeSectionRow {
     ins_opt: Option<usize>,
 }
 
-/// Precomputed prefix-offset table for fast monotonic / binary-search position mapping.
-pub(crate) struct ChangeDescTable {
+/// Precomputed prefix-offset table for fast `O(1)` amortized / `O(log C)` position mapping
+/// across large [`ChangeDesc`]s.
+pub struct ChangeDescTable {
     rows: Vec<ChangeSectionRow>,
     len_before: usize,
     len_after: usize,
 }
 
 impl ChangeDescTable {
+    /// Maps any position in `O(log C)` time via binary search.
+    pub fn map_pos(&self, pos: usize, assoc: Assoc) -> usize {
+        self.map_pos_from(0, pos, assoc, MapMode::Simple)
+            .expect("MapMode::Simple always yields Some")
+    }
+
     /// Maps `pos` starting from monotonic cursor `hint` (`O(1)` amortized for sorted positions).
-    pub(crate) fn map_pos_monotonic(
+    /// Safely falls back to binary search from index `0` if `pos` moves backward.
+    pub fn map_pos_monotonic(
         &self,
         hint: &mut usize,
         pos: usize,
@@ -318,14 +338,18 @@ impl ChangeDescTable {
     ) -> Option<usize> {
         let pos = pos.min(self.len_before);
         let len = self.rows.len();
+        if *hint < len && pos < self.rows[*hint].old_start {
+            *hint = self.rows[..*hint].partition_point(|r| r.old_end < pos);
+        }
         while *hint < len && self.rows[*hint].old_end < pos {
             *hint += 1;
         }
         self.map_from_idx(*hint, pos, assoc, mode)
     }
 
-    /// Maps `pos >= rows[min_idx].old_start` using `O(1)` fast path + `O(log C)` binary search.
-    pub(crate) fn map_pos_from(
+    /// Maps `pos` using `O(1)` fast path when `pos` falls inside `rows[min_idx]`, or
+    /// `O(log C)` binary search otherwise (safe even if `pos < rows[min_idx].old_start`).
+    pub fn map_pos_from(
         &self,
         min_idx: usize,
         pos: usize,
@@ -334,8 +358,15 @@ impl ChangeDescTable {
     ) -> Option<usize> {
         let pos = pos.min(self.len_before);
         let len = self.rows.len();
-        if min_idx < len && pos <= self.rows[min_idx].old_end {
-            return self.map_from_idx(min_idx, pos, assoc, mode);
+        if min_idx < len {
+            let row = self.rows[min_idx];
+            if pos >= row.old_start && pos <= row.old_end {
+                return self.map_from_idx(min_idx, pos, assoc, mode);
+            }
+            if pos < row.old_start {
+                let idx = self.rows[..min_idx].partition_point(|r| r.old_end < pos);
+                return self.map_from_idx(idx, pos, assoc, mode);
+            }
         }
         let start = min_idx.min(len);
         let rel = self.rows[start..].partition_point(|r| r.old_end < pos);
@@ -466,14 +497,14 @@ impl ChangeSet {
                 });
             }
             if spec.from > cursor {
-                builder.retain(spec.from - cursor);
+                builder.retain(spec.from - cursor)?;
             }
-            builder.replace(spec.to - spec.from, &spec.insert);
+            builder.replace_arc(spec.to - spec.from, spec.insert)?;
             cursor = spec.to;
         }
 
         if cursor < doc_len {
-            builder.retain(doc_len - cursor);
+            builder.retain(doc_len - cursor)?;
         }
 
         Ok(builder.finish())
@@ -520,14 +551,78 @@ impl ChangeSet {
         }
     }
 
-    /// Convenience delegate to [`ChangeDesc::map_pos`].
+    /// Zero-allocation position mapping directly over `self.ops`.
     pub fn map_pos(&self, pos: usize, assoc: Assoc) -> usize {
-        self.desc().map_pos(pos, assoc)
+        self.map_pos_opt(pos, assoc, MapMode::Simple)
+            .expect("MapMode::Simple always yields Some")
     }
 
-    /// Convenience delegate to [`ChangeDesc::map_pos_opt`].
+    /// Zero-allocation position mapping with deletion tracking directly over `self.ops`.
     pub fn map_pos_opt(&self, pos: usize, assoc: Assoc, mode: MapMode) -> Option<usize> {
-        self.desc().map_pos_opt(pos, assoc, mode)
+        let pos = pos.min(self.len_before);
+        let mut old_pos = 0usize;
+        let mut new_pos = 0usize;
+
+        for (idx, op) in self.ops.iter().enumerate() {
+            match op {
+                ChangeOp::Retain(old_len) => {
+                    let next_old = old_pos + *old_len;
+                    if pos < next_old {
+                        return Some(new_pos + (pos - old_pos));
+                    }
+                    if pos == next_old && assoc == Assoc::Before {
+                        if matches!(mode, MapMode::TrackAfter)
+                            && let Some(ChangeOp::Replace { delete, .. }) = self.ops.get(idx + 1)
+                            && *delete > 0
+                        {
+                            return None;
+                        }
+                        return Some(new_pos + (pos - old_pos));
+                    }
+                    old_pos = next_old;
+                    new_pos += *old_len;
+                }
+                ChangeOp::Replace { delete, insert } => {
+                    let old_len = *delete;
+                    let ins_len = insert.len();
+                    let next_old = old_pos + old_len;
+                    if pos < next_old {
+                        if old_len > 0 {
+                            match mode {
+                                MapMode::Simple => {}
+                                MapMode::TrackDel | MapMode::TrackBefore => {
+                                    if pos > old_pos {
+                                        return None;
+                                    }
+                                }
+                                MapMode::TrackAfter => return None,
+                            }
+                        }
+                        return Some(match assoc {
+                            Assoc::Before => new_pos,
+                            Assoc::After => new_pos + ins_len,
+                        });
+                    }
+                    if pos == next_old {
+                        if old_len == 0 {
+                            return Some(match assoc {
+                                Assoc::Before => new_pos,
+                                Assoc::After => new_pos + ins_len,
+                            });
+                        } else {
+                            if matches!(mode, MapMode::TrackBefore) {
+                                return None;
+                            }
+                            return Some(new_pos + ins_len);
+                        }
+                    }
+                    old_pos = next_old;
+                    new_pos += ins_len;
+                }
+            }
+        }
+
+        Some(new_pos)
     }
 
     /// Calls `f(from_a, to_a, from_b, to_b, inserted)` for each replaced span.
@@ -578,9 +673,11 @@ impl ChangeSet {
                     if !doc.is_char_boundary(check_pos) {
                         return Err(ChangeError::NotCharBoundary { offset: check_pos });
                     }
-                    check_pos += *delete;
-                    if !doc.is_char_boundary(check_pos) {
-                        return Err(ChangeError::NotCharBoundary { offset: check_pos });
+                    if *delete > 0 {
+                        check_pos += *delete;
+                        if !doc.is_char_boundary(check_pos) {
+                            return Err(ChangeError::NotCharBoundary { offset: check_pos });
+                        }
                     }
                 }
             }
@@ -599,8 +696,11 @@ impl ChangeSet {
                         let start_char = rope.byte_to_char(byte_offset);
                         let end_char = rope.byte_to_char(byte_offset + *delete);
                         rope.remove(start_char..end_char);
-                    }
-                    if !insert.is_empty() {
+                        if !insert.is_empty() {
+                            rope.insert(start_char, insert);
+                            byte_offset += insert.len();
+                        }
+                    } else if !insert.is_empty() {
                         let start_char = rope.byte_to_char(byte_offset);
                         rope.insert(start_char, insert);
                         byte_offset += insert.len();
@@ -627,21 +727,28 @@ impl ChangeSet {
         for op in self.ops.iter() {
             match op {
                 ChangeOp::Retain(n) => {
-                    builder.retain(*n);
+                    builder.retain(*n)?;
                     old_pos += *n;
                 }
                 ChangeOp::Replace { delete, insert } => {
-                    if !old_doc.is_char_boundary(old_pos) {
-                        return Err(ChangeError::NotCharBoundary { offset: old_pos });
+                    if *delete == 0 {
+                        if !old_doc.is_char_boundary(old_pos) {
+                            return Err(ChangeError::NotCharBoundary { offset: old_pos });
+                        }
+                        builder.replace_arc(insert.len(), empty_arc_str())?;
+                    } else {
+                        if !old_doc.is_char_boundary(old_pos) {
+                            return Err(ChangeError::NotCharBoundary { offset: old_pos });
+                        }
+                        if !old_doc.is_char_boundary(old_pos + *delete) {
+                            return Err(ChangeError::NotCharBoundary {
+                                offset: old_pos + *delete,
+                            });
+                        }
+                        let deleted_text = old_doc.slice_str(old_pos..old_pos + *delete);
+                        builder.replace(insert.len(), &deleted_text)?;
+                        old_pos += *delete;
                     }
-                    if !old_doc.is_char_boundary(old_pos + *delete) {
-                        return Err(ChangeError::NotCharBoundary {
-                            offset: old_pos + *delete,
-                        });
-                    }
-                    let deleted_text = old_doc.slice_str(old_pos..old_pos + *delete);
-                    builder.replace(insert.len(), &deleted_text);
-                    old_pos += *delete;
                 }
             }
         }
@@ -707,7 +814,7 @@ impl ChangeSet {
         loop {
             // 1. Pure insertion in B consumes 0 bytes from A -> emit immediately.
             if let Some(CursorB::Replace { delete: 0, insert }) = cur_b {
-                builder.replace(0, insert);
+                builder.replace(0, insert)?;
                 cur_b = next_b(&mut iter_b);
                 continue;
             }
@@ -721,7 +828,7 @@ impl ChangeSet {
                 && offset == insert.len()
             {
                 if delete > 0 {
-                    builder.replace(delete, "");
+                    builder.replace(delete, "")?;
                 }
                 cur_a = next_a(&mut iter_a);
                 continue;
@@ -731,7 +838,7 @@ impl ChangeSet {
                 (None, None) => break,
                 (Some(CursorA::Retain(a_rem)), Some(CursorB::Retain(b_rem))) => {
                     let take = a_rem.min(b_rem);
-                    builder.retain(take);
+                    builder.retain(take)?;
                     cur_a = if a_rem > take {
                         Some(CursorA::Retain(a_rem - take))
                     } else {
@@ -752,7 +859,7 @@ impl ChangeSet {
                 ) => {
                     let take = a_rem.min(b_del);
                     let emit_ins = if b_del == take { b_ins } else { "" };
-                    builder.replace(take, emit_ins);
+                    builder.replace(take, emit_ins)?;
                     cur_a = if a_rem > take {
                         Some(CursorA::Retain(a_rem - take))
                     } else {
@@ -785,7 +892,7 @@ impl ChangeSet {
                             offset: a_off + take,
                         });
                     }
-                    builder.replace(a_del, &a_ins[a_off..a_off + take]);
+                    builder.replace(a_del, &a_ins[a_off..a_off + take])?;
                     cur_a = if a_rem > take {
                         Some(CursorA::Replace {
                             delete: 0,
@@ -823,7 +930,7 @@ impl ChangeSet {
                         });
                     }
                     let emit_ins = if b_del == take { b_ins } else { "" };
-                    builder.replace(a_del, emit_ins);
+                    builder.replace(a_del, emit_ins)?;
                     cur_a = if a_rem > take {
                         Some(CursorA::Replace {
                             delete: 0,
@@ -843,7 +950,10 @@ impl ChangeSet {
                     };
                 }
                 _ => {
-                    unreachable!("length invariants guarantee A and B exhaust simultaneously");
+                    return Err(ChangeError::LengthMismatch {
+                        expected: self.len_after,
+                        actual: other.len_before,
+                    });
                 }
             }
         }
@@ -852,11 +962,50 @@ impl ChangeSet {
     }
 }
 
-/// Internal builder that maintains canonical normalization invariants.
+enum PendingInsert {
+    Empty,
+    Shared(Arc<str>),
+    Owned(String),
+}
+
+impl PendingInsert {
+    fn push_str(&mut self, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        match self {
+            Self::Empty => *self = Self::Owned(s.to_owned()),
+            Self::Shared(arc) => {
+                let mut owned = String::with_capacity(arc.len() + s.len());
+                owned.push_str(arc);
+                owned.push_str(s);
+                *self = Self::Owned(owned);
+            }
+            Self::Owned(buf) => buf.push_str(s),
+        }
+    }
+
+    fn into_arc(self) -> Arc<str> {
+        match self {
+            Self::Empty => empty_arc_str(),
+            Self::Shared(arc) => arc,
+            Self::Owned(buf) => Arc::from(buf),
+        }
+    }
+}
+
+struct PendingReplace {
+    delete: usize,
+    insert: PendingInsert,
+}
+
+/// Internal builder that maintains canonical normalization invariants with `O(total_bytes)`
+/// amortized merging (no `O(K^2)` `Arc<str>` reallocations on adjacent edits).
 struct ChangeBuilder {
     len_before: usize,
     len_after: usize,
     ops: Vec<ChangeOp>,
+    pending_replace: Option<PendingReplace>,
 }
 
 impl ChangeBuilder {
@@ -865,49 +1014,104 @@ impl ChangeBuilder {
             len_before: 0,
             len_after: 0,
             ops: Vec::new(),
+            pending_replace: None,
         }
     }
 
-    fn retain(&mut self, n: usize) {
-        if n == 0 {
-            return;
-        }
-        self.len_before += n;
-        self.len_after += n;
-        if let Some(ChangeOp::Retain(prev)) = self.ops.last_mut() {
-            *prev += n;
-        } else {
-            self.ops.push(ChangeOp::Retain(n));
-        }
-    }
-
-    fn replace(&mut self, delete: usize, insert: &str) {
-        if delete == 0 && insert.is_empty() {
-            return;
-        }
-        self.len_before += delete;
-        self.len_after += insert.len();
-        if let Some(ChangeOp::Replace {
-            delete: prev_del,
-            insert: prev_ins,
-        }) = self.ops.last_mut()
-        {
-            *prev_del += delete;
-            if !insert.is_empty() {
-                let mut combined = String::with_capacity(prev_ins.len() + insert.len());
-                combined.push_str(prev_ins);
-                combined.push_str(insert);
-                *prev_ins = Arc::from(combined);
-            }
-        } else {
+    fn flush_replace(&mut self) {
+        if let Some(pr) = self.pending_replace.take() {
             self.ops.push(ChangeOp::Replace {
-                delete,
-                insert: Arc::from(insert),
+                delete: pr.delete,
+                insert: pr.insert.into_arc(),
             });
         }
     }
 
-    fn finish(self) -> ChangeSet {
+    fn retain(&mut self, n: usize) -> Result<(), ChangeError> {
+        if n == 0 {
+            return Ok(());
+        }
+        self.flush_replace();
+        self.len_before = self
+            .len_before
+            .checked_add(n)
+            .ok_or(ChangeError::LengthOverflow)?;
+        self.len_after = self
+            .len_after
+            .checked_add(n)
+            .ok_or(ChangeError::LengthOverflow)?;
+        if let Some(ChangeOp::Retain(prev)) = self.ops.last_mut() {
+            *prev = prev.checked_add(n).ok_or(ChangeError::LengthOverflow)?;
+        } else {
+            self.ops.push(ChangeOp::Retain(n));
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, delete: usize, insert: &str) -> Result<(), ChangeError> {
+        if delete == 0 && insert.is_empty() {
+            return Ok(());
+        }
+        self.len_before = self
+            .len_before
+            .checked_add(delete)
+            .ok_or(ChangeError::LengthOverflow)?;
+        self.len_after = self
+            .len_after
+            .checked_add(insert.len())
+            .ok_or(ChangeError::LengthOverflow)?;
+        if let Some(pr) = &mut self.pending_replace {
+            pr.delete = pr
+                .delete
+                .checked_add(delete)
+                .ok_or(ChangeError::LengthOverflow)?;
+            pr.insert.push_str(insert);
+        } else {
+            self.pending_replace = Some(PendingReplace {
+                delete,
+                insert: if insert.is_empty() {
+                    PendingInsert::Empty
+                } else {
+                    PendingInsert::Owned(insert.to_owned())
+                },
+            });
+        }
+        Ok(())
+    }
+
+    fn replace_arc(&mut self, delete: usize, insert: Arc<str>) -> Result<(), ChangeError> {
+        if delete == 0 && insert.is_empty() {
+            return Ok(());
+        }
+        self.len_before = self
+            .len_before
+            .checked_add(delete)
+            .ok_or(ChangeError::LengthOverflow)?;
+        self.len_after = self
+            .len_after
+            .checked_add(insert.len())
+            .ok_or(ChangeError::LengthOverflow)?;
+        if let Some(pr) = &mut self.pending_replace {
+            pr.delete = pr
+                .delete
+                .checked_add(delete)
+                .ok_or(ChangeError::LengthOverflow)?;
+            pr.insert.push_str(&insert);
+        } else {
+            self.pending_replace = Some(PendingReplace {
+                delete,
+                insert: if insert.is_empty() {
+                    PendingInsert::Empty
+                } else {
+                    PendingInsert::Shared(insert)
+                },
+            });
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> ChangeSet {
+        self.flush_replace();
         ChangeSet {
             len_before: self.len_before,
             len_after: self.len_after,

@@ -169,6 +169,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         run: |
           cargo test -p damirror-state -p damirror-view -p damirror-commands -p damirror-autocomplete -p damirror-search -p damirror-language -p damirror-lint
+          cargo test -p damirror-tree-sitter --all-features
           cargo check -p damirror --no-default-features --lib
           cargo doc --workspace --no-deps
 
@@ -199,6 +200,7 @@ jobs:
             damirror-search
             damirror-language
             damirror-lint
+            damirror-tree-sitter
             damirror
           )
 
@@ -306,6 +308,7 @@ jobs:
               ("damirror-search", "`damirror-search`"),
               ("damirror-language", "`damirror-language`"),
               ("damirror-lint", "`damirror-lint`"),
+              ("damirror-tree-sitter", "`damirror-tree-sitter`"),
           ]
           lines = [
               f"### Crates (`{tag}`)",

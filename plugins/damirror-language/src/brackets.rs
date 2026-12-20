@@ -26,7 +26,7 @@ pub fn find_matching_bracket(doc: &Text, cursor_pos: usize) -> Option<BracketMat
     if len == 0 {
         return None;
     }
-    let pos = cursor_pos.min(len);
+    let pos = doc.floor_char_boundary(cursor_pos.min(len));
 
     // Prefer the bracket immediately before the cursor (natural right after typing `)`),
     // falling back to the bracket immediately under/after the cursor.
@@ -152,20 +152,13 @@ fn is_escaped(bytes: &[u8], idx: usize) -> bool {
 }
 
 fn next_char_at(doc: &Text, pos: usize) -> Option<char> {
-    if pos >= doc.len_bytes() {
+    let len = doc.len_bytes();
+    if pos >= len {
         return None;
     }
     let pos = doc.floor_char_boundary(pos);
-    let info = doc.line_info_at(pos);
-    let local = pos.saturating_sub(info.from);
-    let line = doc.line_text(info.index);
-    if local < line.len() {
-        line[local..].chars().next()
-    } else if info.to_with_newline > info.to {
-        Some('\n')
-    } else {
-        None
-    }
+    let (chunk, chunk_start, _, _) = doc.rope().chunk_at_byte(pos);
+    chunk[pos - chunk_start..].chars().next()
 }
 
 fn prev_char_before(doc: &Text, pos: usize) -> Option<char> {
@@ -173,16 +166,12 @@ fn prev_char_before(doc: &Text, pos: usize) -> Option<char> {
         return None;
     }
     let pos = doc.floor_char_boundary(pos.min(doc.len_bytes()));
-    let info = doc.line_info_at(pos);
-    let local = pos.saturating_sub(info.from);
-    if local == 0 {
-        return Some('\n');
+    if pos == 0 {
+        return None;
     }
-    let line = doc.line_text(info.index);
-    if local > line.len() {
-        return Some('\r');
-    }
-    line[..local].chars().next_back()
+    let (chunk, chunk_start, _, _) = doc.rope().chunk_at_byte(pos - 1);
+    let rel_end = (pos - chunk_start).min(chunk.len());
+    chunk[..rel_end].chars().next_back()
 }
 
 // ---------------------------------------------------------------------------
@@ -299,30 +288,38 @@ pub fn close_brackets() -> Extension {
         if !tr.doc_changed() {
             return None;
         }
+        let is_type = tr.is_user_event("input.type");
+        let is_backspace = tr.is_user_event("delete.backward");
+        if !is_type && !is_backspace {
+            return None;
+        }
         if tr.start_state().selection().ranges().len() != 1
             || tr.new_selection().ranges().len() != 1
         {
             return None;
         }
 
-        // Collect all changed spans; only act on a single atomic edit.
-        let mut single: Option<(usize, usize, usize, usize, String)> = None;
+        // Collect all changed spans; only act on a single 0-or-1-byte atomic edit
+        // (avoids allocating/cloning multi-megabyte pastes).
+        let mut single: Option<(usize, usize, usize, usize, Option<char>)> = None;
         let mut count = 0usize;
         tr.changes()
             .iter_changes(|from_a, to_a, from_b, to_b, ins| {
                 count += 1;
-                if count == 1 {
-                    single = Some((from_a, to_a, from_b, to_b, ins.to_owned()));
+                if count == 1 && ins.len() <= 1 {
+                    single = Some((from_a, to_a, from_b, to_b, ins.chars().next()));
                 }
             });
         if count != 1 {
             return None;
         }
-        let (from_a, to_a, from_b, to_b, inserted) = single?;
+        let (from_a, to_a, from_b, to_b, inserted_char) = single?;
 
         // 1. Typing a single delimiter character.
-        if tr.is_user_event("input.type") && from_a == to_a && inserted.len() == 1 {
-            let typed = inserted.chars().next()?;
+        if is_type
+            && from_a == to_a
+            && let Some(typed) = inserted_char
+        {
             let new_doc = tr.new_doc();
             let next_ch = next_char_at(new_doc, to_b);
 
@@ -351,10 +348,10 @@ pub fn close_brackets() -> Extension {
 
         // 2. Backspace inside an empty pair (`(|)`, `[|]`, `{|}`, `"|"`, `` `|` ``).
         // Only fire when deleting from a collapsed caret (not when deleting a 1-char selection).
-        if tr.is_user_event("delete.backward")
+        if is_backspace
             && tr.start_state().selection().main().is_empty()
             && to_a == from_a + 1
-            && inserted.is_empty()
+            && inserted_char.is_none()
             && from_b == to_b
         {
             let deleted = tr.start_state().doc().slice_str(from_a..to_a);

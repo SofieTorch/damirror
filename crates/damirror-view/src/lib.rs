@@ -8,6 +8,7 @@ pub mod display_map;
 pub mod element;
 pub mod events;
 pub mod gutter;
+pub mod height_map;
 pub mod input;
 pub mod keymap;
 pub mod layout;

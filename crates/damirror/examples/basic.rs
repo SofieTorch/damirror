@@ -14,11 +14,11 @@
 mod ui;
 
 use damirror::{
-    ChangeSpec, Compartment, Decoration, DecorationsFacet, Editor, EditorEvent, EditorSelection,
-    EditorState, EditorView, Extension, HistoryField, IntoExtension, KeyBinding, LineStyle,
-    MarkStyle, Precedence, RangeEntry, RangeSet, SelectionRange, StateField, StateFieldExt,
-    ThemeOverride, Transaction, TransactionSpec, UserEvent, default_keymap, highlight_active_line,
-    history, keymap, line_numbers, line_wrapping, theme_override,
+    ChangeSpec, Compartment, Decoration, Editor, EditorEvent, EditorSelection, EditorState,
+    EditorView, Extension, HistoryField, IntoExtension, KeyBinding, LineStyle, MarkStyle,
+    Precedence, RangeEntry, RangeSet, SelectionRange, ThemeOverride, TransactionSpec, UserEvent,
+    ViewPlugin, Viewport, default_keymap, highlight_active_line, history, keymap, line_numbers,
+    line_wrapping, theme_override, view_plugin,
 };
 use gpui::{
     App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
@@ -26,33 +26,51 @@ use gpui::{
 };
 
 // ---------------------------------------------------------------------------
-// Example external plugin: Typst/Markdown live styling (`StateField` -> `DecorationsFacet`)
+// Example external plugin: Typst/Markdown live styling (viewport-sliced `ViewPlugin`)
 // ---------------------------------------------------------------------------
 
-struct TypstDemoHighlight;
+struct TypstDemoHighlightPlugin;
 
-impl StateField for TypstDemoHighlight {
-    type Value = RangeSet<Decoration>;
+const MAX_DEMO_LINE_BYTES: usize = 8_192;
 
-    fn create(&self, state: &EditorState) -> RangeSet<Decoration> {
-        compute_decorations(state.doc())
-    }
-
-    fn update(&self, value: RangeSet<Decoration>, tr: &Transaction) -> RangeSet<Decoration> {
-        if tr.doc_changed() {
-            compute_decorations(tr.new_doc())
+impl ViewPlugin for TypstDemoHighlightPlugin {
+    fn decorations(
+        &self,
+        state: &EditorState,
+        viewport: Viewport,
+        _is_focused: bool,
+    ) -> Option<RangeSet<Decoration>> {
+        let doc = state.doc();
+        let line_count = doc.len_lines();
+        let (start_line, end_line) = if viewport.last_line_excl > viewport.first_line {
+            (
+                viewport.first_line.min(line_count),
+                viewport.last_line_excl.min(line_count),
+            )
         } else {
-            value
+            (0, line_count.min(200))
+        };
+        if start_line >= end_line {
+            return None;
         }
+        Some(compute_decorations_in_lines(doc, start_line..end_line))
     }
 }
 
-fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
+fn compute_decorations_in_lines(
+    doc: &damirror::Text,
+    lines: std::ops::Range<usize>,
+) -> RangeSet<Decoration> {
     let mut entries = Vec::new();
 
-    for line_idx in 0..doc.len_lines() {
+    for line_idx in lines {
         let info = doc.line_info(line_idx);
-        let text = doc.line_text(line_idx);
+        let capped_to = if info.to - info.from <= MAX_DEMO_LINE_BYTES {
+            info.to
+        } else {
+            doc.floor_char_boundary(info.from + MAX_DEMO_LINE_BYTES)
+        };
+        let text = doc.slice_str(info.from..capped_to);
 
         if text.starts_with("= ") {
             entries.push(RangeEntry::point(
@@ -139,9 +157,9 @@ fn compute_decorations(doc: &damirror::Text) -> RangeSet<Decoration> {
 }
 
 fn typst_demo_plugin() -> Extension {
-    // Combines our syntax highlighter StateField + a custom `Mod-b` bold-wrap keybinding.
+    // Combines our viewport-sliced syntax highlighter ViewPlugin + a custom `Mod-b` bold-wrap keybinding.
     (
-        StateFieldExt::new(TypstDemoHighlight).provide::<DecorationsFacet>(|decs| decs.clone()),
+        view_plugin(|_, _| TypstDemoHighlightPlugin),
         keymap([KeyBinding::new("Mod-b", |view, _, cx| {
             let state = view.state();
             let mut changes = Vec::new();

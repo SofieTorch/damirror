@@ -33,7 +33,7 @@ impl LineInfo {
     /// Byte length of the line excluding its trailing line break.
     #[inline]
     pub fn len_bytes(&self) -> usize {
-        self.to - self.from
+        self.to.saturating_sub(self.from)
     }
 
     /// Whether the line has no content before its line break.
@@ -149,25 +149,33 @@ impl Text {
 
     /// Returns `true` if `byte_offset` lies on a valid UTF-8 character boundary
     /// within `0..=self.len_bytes()`.
+    #[inline]
     pub fn is_char_boundary(&self, byte_offset: usize) -> bool {
-        if byte_offset > self.len_bytes() {
+        let len = self.len_bytes();
+        if byte_offset > len {
             return false;
         }
-        if byte_offset == self.len_bytes() {
+        if byte_offset == len {
             return true;
         }
-        let ch = self.rope.byte_to_char(byte_offset);
-        self.rope.char_to_byte(ch) == byte_offset
+        let (chunk, chunk_start, _, _) = self.rope.chunk_at_byte(byte_offset);
+        chunk.is_char_boundary(byte_offset - chunk_start)
     }
 
     /// Clamps `byte_offset` down to the nearest valid UTF-8 character boundary.
+    #[inline]
     pub fn floor_char_boundary(&self, byte_offset: usize) -> usize {
-        let clamped = byte_offset.min(self.len_bytes());
-        if clamped == self.len_bytes() {
+        let len = self.len_bytes();
+        let clamped = byte_offset.min(len);
+        if clamped == len {
             return clamped;
         }
-        let ch = self.rope.byte_to_char(clamped);
-        self.rope.char_to_byte(ch)
+        let (chunk, chunk_start, _, _) = self.rope.chunk_at_byte(clamped);
+        let mut rel = clamped - chunk_start;
+        while rel > 0 && !chunk.is_char_boundary(rel) {
+            rel -= 1;
+        }
+        chunk_start + rel
     }
 
     /// Returns the 0-based line index containing `byte_offset`.
@@ -182,32 +190,47 @@ impl Text {
     ///
     /// Panics if `line_index >= self.len_lines()`.
     pub fn line_info(&self, line_index: usize) -> LineInfo {
+        let line_count = self.rope.len_lines();
         let from = self.rope.line_to_byte(line_index);
-        let line_slice = self.rope.line(line_index);
-        let raw_len = line_slice.len_bytes();
-        let to_with_newline = from + raw_len;
+        let to_with_newline = if line_index + 1 < line_count {
+            self.rope.line_to_byte(line_index + 1)
+        } else {
+            self.rope.len_bytes()
+        };
+        let raw_len = to_with_newline - from;
 
         let mut content_len = raw_len;
         if content_len > 0 {
-            let last = line_slice.byte(content_len - 1);
+            let last_pos = to_with_newline - 1;
+            let (chunk, chunk_start, _, _) = self.rope.chunk_at_byte(last_pos);
+            let chunk_bytes = chunk.as_bytes();
+            let byte_at = |abs_pos: usize| -> u8 {
+                if abs_pos >= chunk_start && abs_pos < chunk_start + chunk_bytes.len() {
+                    chunk_bytes[abs_pos - chunk_start]
+                } else {
+                    self.rope.byte(abs_pos)
+                }
+            };
+
+            let last = byte_at(last_pos);
             match last {
                 b'\n' => {
                     content_len -= 1;
-                    if content_len > 0 && line_slice.byte(content_len - 1) == b'\r' {
+                    if content_len > 0 && byte_at(from + content_len - 1) == b'\r' {
                         content_len -= 1;
                     }
                 }
                 b'\r' | 0x0B | 0x0C => {
                     content_len -= 1;
                 }
-                0x85 if content_len >= 2 && line_slice.byte(content_len - 2) == 0xC2 => {
+                0x85 if content_len >= 2 && byte_at(from + content_len - 2) == 0xC2 => {
                     // U+0085 NEXT LINE (NEL)
                     content_len -= 2;
                 }
                 0xA8 | 0xA9
                     if content_len >= 3
-                        && line_slice.byte(content_len - 2) == 0x80
-                        && line_slice.byte(content_len - 3) == 0xE2 =>
+                        && byte_at(from + content_len - 2) == 0x80
+                        && byte_at(from + content_len - 3) == 0xE2 =>
                 {
                     // U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR
                     content_len -= 3;
@@ -265,8 +288,10 @@ impl Text {
     /// Returns the UTF-8 byte offset of the next extended grapheme cluster boundary
     /// strictly after `byte_offset` (or `self.len_bytes()` if already at EOF).
     ///
-    /// Operates directly over rope chunks in `O(log N)` without materializing the line.
+    /// Operates directly over rope chunks in bounded `O(log N)` time without materializing
+    /// the line or scanning unbounded adversarial combining-mark runs.
     pub fn next_grapheme(&self, byte_offset: usize) -> usize {
+        const MAX_CHUNK_STEPS: usize = 32;
         let len = self.len_bytes();
         let offset = self.floor_char_boundary(byte_offset);
         if offset >= len {
@@ -275,8 +300,17 @@ impl Text {
 
         let mut cursor = GraphemeCursor::new(offset, len, true);
         let (mut chunk, mut chunk_start, _, _) = self.rope.chunk_at_byte(offset);
+        let mut steps = 0usize;
 
         loop {
+            steps += 1;
+            if steps > MAX_CHUNK_STEPS {
+                // Fall back to next Unicode scalar value so adversarial 100 MB combining
+                // runs cannot freeze the UI thread.
+                let (c, s, _, _) = self.rope.chunk_at_byte(offset);
+                let step = c[offset - s..].chars().next().map_or(1, char::len_utf8);
+                return (offset + step).min(len);
+            }
             match cursor.next_boundary(chunk, chunk_start) {
                 Ok(Some(boundary)) => return boundary,
                 Ok(None) => return len,
@@ -290,12 +324,18 @@ impl Text {
                     chunk_start = s;
                 }
                 Err(GraphemeIncomplete::PreContext(idx)) => {
-                    let (ctx_chunk, ctx_start, _, _) =
-                        self.rope.chunk_at_byte(idx.saturating_sub(1));
+                    if idx == 0 {
+                        cursor.provide_context("", 0);
+                        continue;
+                    }
+                    let (ctx_chunk, ctx_start, _, _) = self.rope.chunk_at_byte(idx - 1);
                     cursor.provide_context(ctx_chunk, ctx_start);
                 }
                 Err(GraphemeIncomplete::PrevChunk) => {
-                    let (c, s, _, _) = self.rope.chunk_at_byte(chunk_start.saturating_sub(1));
+                    if chunk_start == 0 {
+                        return len;
+                    }
+                    let (c, s, _, _) = self.rope.chunk_at_byte(chunk_start - 1);
                     chunk = c;
                     chunk_start = s;
                 }
@@ -307,6 +347,7 @@ impl Text {
     /// Returns the UTF-8 byte offset of the previous extended grapheme cluster boundary
     /// strictly before `byte_offset` (or `0` if already at BOF).
     pub fn prev_grapheme(&self, byte_offset: usize) -> usize {
+        const MAX_CHUNK_STEPS: usize = 32;
         let len = self.len_bytes();
         let offset = self.floor_char_boundary(byte_offset);
         if offset == 0 {
@@ -314,9 +355,19 @@ impl Text {
         }
 
         let mut cursor = GraphemeCursor::new(offset, len, true);
-        let (mut chunk, mut chunk_start, _, _) = self.rope.chunk_at_byte(offset.saturating_sub(1));
+        let (mut chunk, mut chunk_start, _, _) = self.rope.chunk_at_byte(offset - 1);
+        let mut steps = 0usize;
 
         loop {
+            steps += 1;
+            if steps > MAX_CHUNK_STEPS {
+                let (c, s, _, _) = self.rope.chunk_at_byte(offset - 1);
+                let step = c[..offset - s]
+                    .chars()
+                    .next_back()
+                    .map_or(1, char::len_utf8);
+                return offset.saturating_sub(step);
+            }
             match cursor.prev_boundary(chunk, chunk_start) {
                 Ok(Some(boundary)) => return boundary,
                 Ok(None) => return 0,
@@ -329,8 +380,11 @@ impl Text {
                     chunk_start = s;
                 }
                 Err(GraphemeIncomplete::PreContext(idx)) => {
-                    let (ctx_chunk, ctx_start, _, _) =
-                        self.rope.chunk_at_byte(idx.saturating_sub(1));
+                    if idx == 0 {
+                        cursor.provide_context("", 0);
+                        continue;
+                    }
+                    let (ctx_chunk, ctx_start, _, _) = self.rope.chunk_at_byte(idx - 1);
                     cursor.provide_context(ctx_chunk, ctx_start);
                 }
                 Err(GraphemeIncomplete::NextChunk) => {
@@ -383,7 +437,21 @@ impl fmt::Display for Text {
 
 impl fmt::Debug for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Text({:?})", self.rope.to_string())
+        const MAX_DEBUG_BYTES: usize = 256;
+        let len = self.len_bytes();
+        if len <= MAX_DEBUG_BYTES {
+            write!(f, "Text({:?})", self.rope.to_string())
+        } else {
+            let head_end = self.floor_char_boundary(128);
+            let head = self.slice_str(0..head_end);
+            write!(
+                f,
+                "Text({:?}… <{} bytes, {} lines>)",
+                head.as_ref(),
+                len,
+                self.len_lines()
+            )
+        }
     }
 }
 

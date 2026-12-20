@@ -168,15 +168,18 @@ impl DiagnosticCounts {
     }
 }
 
-/// Synchronous, document-driven diagnostic producer (e.g., local syntax/style checker).
+/// Document-driven diagnostic producer (e.g., local syntax/style checker).
 ///
-/// For external or asynchronous linters (such as LSP / `rust-analyzer` / background threads),
-/// dispatch [`SetDiagnostics`](crate::state::SetDiagnostics) effects instead.
+/// Pass a [`LintSource`] to [`async_linter`](crate::async_linter) /
+/// [`async_linter_fn`](crate::async_linter_fn) for interactive editors (debounced and executed
+/// off the UI thread so large files never stall typing), or to [`linter`] / [`linter_fn`] for
+/// synchronous headless checks. For external servers (such as LSP / `rust-analyzer`), dispatch
+/// [`SetDiagnostics`](crate::state::SetDiagnostics) effects directly.
 pub trait LintSource: Send + Sync + 'static {
     fn lint(&self, doc: &Text) -> Vec<Diagnostic>;
 }
 
-struct FnLintSource<F>(F);
+pub(crate) struct FnLintSource<F>(pub(crate) F);
 
 impl<F> LintSource for FnLintSource<F>
 where

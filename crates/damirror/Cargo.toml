@@ -1,6 +1,6 @@
 [package]
 name = "damirror"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -8,7 +8,7 @@ homepage.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Extensible, CodeMirror-inspired editor component for GPUI"
+description = "A modular text and rich-document editor component for GPUI"
 
 [features]
 default = ["commands", "autocomplete", "search", "language", "lint"]
@@ -17,6 +17,11 @@ autocomplete = ["dep:damirror-autocomplete"]
 search = ["commands", "dep:damirror-search"]
 language = ["dep:damirror-language"]
 lint = ["dep:damirror-lint"]
+tree-sitter = ["language", "dep:damirror-tree-sitter"]
+tree-sitter-rust = ["tree-sitter", "damirror-tree-sitter/rust"]
+tree-sitter-json = ["tree-sitter", "damirror-tree-sitter/json"]
+tree-sitter-python = ["tree-sitter", "damirror-tree-sitter/python"]
+tree-sitter-markdown = ["tree-sitter", "damirror-tree-sitter/markdown"]
 
 [dependencies]
 damirror-state.workspace = true
@@ -26,10 +31,13 @@ damirror-autocomplete = { workspace = true, optional = true }
 damirror-search = { workspace = true, optional = true }
 damirror-language = { workspace = true, optional = true }
 damirror-lint = { workspace = true, optional = true }
+damirror-tree-sitter = { workspace = true, optional = true }
 gpui.workspace = true
 
 [dev-dependencies]
-criterion = { version = "0.8", default-features = false, features = ["html_reports"] }
+criterion = { version = "0.8", default-features = false, features = [
+    "html_reports",
+] }
 gpui_platform.workspace = true
 
 [[test]]
@@ -46,6 +54,10 @@ harness = false
 
 [[test]]
 name = "e2e_interactive"
+harness = false
+
+[[test]]
+name = "e2e_stress_large_doc"
 harness = false
 
 [[bench]]

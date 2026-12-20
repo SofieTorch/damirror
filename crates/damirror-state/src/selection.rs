@@ -283,16 +283,81 @@ impl EditorSelection {
         &self.ranges
     }
 
-    /// Maps all ranges through `changes` and re-normalizes.
+    /// Maps all ranges through `changes` and re-normalizes in `O(M + C)` time.
     pub fn map(&self, changes: &ChangeDesc) -> Self {
         if changes.is_empty() {
             return self.clone();
         }
-        Self::create(self.ranges.iter().map(|r| r.map(changes)), self.main_index)
+        if self.ranges.len() == 1 {
+            return Self {
+                ranges: smallvec![self.ranges[0].map(changes)],
+                main_index: 0,
+            };
+        }
+        let table = changes.build_map_table();
+        let mut hint = 0usize;
+        let mapped = self.ranges.iter().map(|r| {
+            if r.is_empty() {
+                let pos = table
+                    .map_pos_monotonic(
+                        &mut hint,
+                        r.head,
+                        Assoc::After,
+                        crate::change::MapMode::Simple,
+                    )
+                    .expect("MapMode::Simple always yields Some");
+                SelectionRange {
+                    anchor: pos,
+                    head: pos,
+                    affinity: r.affinity,
+                    goal_x: None,
+                }
+            } else {
+                let from = r.from();
+                let to = r.to();
+                let m_from = table
+                    .map_pos_monotonic(
+                        &mut hint,
+                        from,
+                        Assoc::After,
+                        crate::change::MapMode::Simple,
+                    )
+                    .expect("MapMode::Simple always yields Some");
+                let m_to = table
+                    .map_pos_from(hint, to, Assoc::After, crate::change::MapMode::Simple)
+                    .expect("MapMode::Simple always yields Some");
+                let (anchor, head) = if r.anchor <= r.head {
+                    (m_from, m_to)
+                } else {
+                    (m_to, m_from)
+                };
+                SelectionRange {
+                    anchor,
+                    head,
+                    affinity: r.affinity,
+                    goal_x: None,
+                }
+            }
+        });
+        Self::create(mapped, self.main_index)
     }
 
     /// Clamps all ranges to `0..=doc_len` and re-normalizes.
     pub fn clamp(&self, doc_len: usize) -> Self {
+        if self.ranges.len() == 1 {
+            let r = self.ranges[0];
+            return Self {
+                ranges: smallvec![r.clamp(doc_len)],
+                main_index: 0,
+            };
+        }
+        if self
+            .ranges
+            .iter()
+            .all(|r| r.anchor <= doc_len && r.head <= doc_len)
+        {
+            return self.clone();
+        }
         Self::create(
             self.ranges.iter().map(|r| r.clamp(doc_len)),
             self.main_index,

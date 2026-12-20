@@ -7,13 +7,15 @@
 //! - `damirror-autocomplete`: keyword & snippet completions (`Ctrl+Space` or typing identifiers)
 //! - `damirror-search`: docked Find & Replace (`Mod+F`), multi-cursor (`Mod+D`), `highlight_selection_matches()`
 
+use std::time::Duration;
+
 use damirror::{
     Compartment, CompletionKind, CompletionOption, CompletionResult, Diagnostic, DiagnosticAction,
     EditorState, EditorView, Extension, FoldAll, FoldField, OpenSearch, Precedence, Text,
-    ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, auto_indent, autocomplete_ext,
-    basic_setup, bracket_matching, close_brackets, code_folding, completion_source_fn,
-    highlight_selection_matches, lint_ext, linter_fn, placeholder, rust_language, scroll_past_end,
-    search_ext, theme_override,
+    ThemeOverride, ToggleLintPanel, TransactionSpec, UnfoldAll, async_linter_fn, auto_indent,
+    autocomplete_ext, basic_setup, bracket_matching, close_brackets, code_folding,
+    completion_source_fn, highlight_selection_matches, lint_ext, placeholder, rust_language,
+    scroll_past_end, search_ext, theme_override,
 };
 use gpui::{AppContext, Context, Entity, Window, px};
 
@@ -52,47 +54,102 @@ pub fn main() {
 }
 "#;
 
+const MAX_DEMO_DIAGNOSTICS: usize = 500;
+const LINT_SCAN_WINDOW_BYTES: usize = 64 * 1024;
+const LINT_SCAN_OVERLAP_BYTES: usize = 16;
+
 fn demo_linter(doc: &Text) -> Vec<Diagnostic> {
-    let src = doc.to_string();
+    let doc_len = doc.len_bytes();
+    if doc_len == 0 {
+        return Vec::new();
+    }
+
     let mut diags = Vec::new();
+    let mut win_start = 0usize;
+    let mut min_unwrap = 0usize;
+    let mut min_todo = 0usize;
+    let mut min_todo_macro = 0usize;
 
-    let mut pos = 0;
-    while let Some(rel) = src[pos..].find(".unwrap()") {
-        let from = pos + rel;
-        let to = from + ".unwrap()".len();
-        diags.push(
-            Diagnostic::warning(from..to, "Avoid `.unwrap()` — prefer `.expect(...)` or `?`")
-                .with_source("clippy")
-                .with_action(DiagnosticAction::replace(
-                    "Replace with .expect(\"non-empty\")",
-                    ".expect(\"non-empty\")",
-                )),
-        );
-        pos = to;
-    }
+    while win_start < doc_len && diags.len() < MAX_DEMO_DIAGNOSTICS {
+        let raw_end = win_start
+            .saturating_add(LINT_SCAN_WINDOW_BYTES)
+            .saturating_add(LINT_SCAN_OVERLAP_BYTES)
+            .min(doc_len);
+        let win_end = if raw_end >= doc_len {
+            doc_len
+        } else {
+            doc.floor_char_boundary(raw_end)
+        };
+        if win_end <= win_start {
+            break;
+        }
+        let chunk = doc.slice_str(win_start..win_end);
 
-    let mut pos = 0;
-    while let Some(rel) = src[pos..].find("TODO") {
-        let from = pos + rel;
-        let to = from + "TODO".len();
-        diags.push(
-            Diagnostic::info(from..to, "Unresolved TODO comment")
-                .with_source("lint")
-                .with_action(DiagnosticAction::replace("Mark DONE", "DONE")),
-        );
-        pos = to;
-    }
+        let mut pos = 0usize;
+        while diags.len() < MAX_DEMO_DIAGNOSTICS
+            && let Some(rel) = chunk[pos..].find(".unwrap()")
+        {
+            let from = win_start + pos + rel;
+            let to = from + ".unwrap()".len();
+            if from >= min_unwrap {
+                diags.push(
+                    Diagnostic::warning(
+                        from..to,
+                        "Avoid `.unwrap()` — prefer `.expect(...)` or `?`",
+                    )
+                    .with_source("clippy")
+                    .with_action(DiagnosticAction::replace(
+                        "Replace with .expect(\"non-empty\")",
+                        ".expect(\"non-empty\")",
+                    )),
+                );
+                min_unwrap = to;
+            }
+            pos += rel + ".unwrap()".len();
+        }
 
-    let mut pos = 0;
-    while let Some(rel) = src[pos..].find("todo!()") {
-        let from = pos + rel;
-        let to = from + "todo!()".len();
-        diags.push(
-            Diagnostic::error(from..to, "Unimplemented `todo!()` will panic at runtime")
-                .with_source("rustc")
-                .with_action(DiagnosticAction::replace("Replace with ()", "()")),
-        );
-        pos = to;
+        let mut pos = 0usize;
+        while diags.len() < MAX_DEMO_DIAGNOSTICS
+            && let Some(rel) = chunk[pos..].find("TODO")
+        {
+            let from = win_start + pos + rel;
+            let to = from + "TODO".len();
+            if from >= min_todo {
+                diags.push(
+                    Diagnostic::info(from..to, "Unresolved TODO comment")
+                        .with_source("lint")
+                        .with_action(DiagnosticAction::replace("Mark DONE", "DONE")),
+                );
+                min_todo = to;
+            }
+            pos += rel + "TODO".len();
+        }
+
+        let mut pos = 0usize;
+        while diags.len() < MAX_DEMO_DIAGNOSTICS
+            && let Some(rel) = chunk[pos..].find("todo!()")
+        {
+            let from = win_start + pos + rel;
+            let to = from + "todo!()".len();
+            if from >= min_todo_macro {
+                diags.push(
+                    Diagnostic::error(from..to, "Unimplemented `todo!()` will panic at runtime")
+                        .with_source("rustc")
+                        .with_action(DiagnosticAction::replace("Replace with ()", "()")),
+                );
+                min_todo_macro = to;
+            }
+            pos += rel + "todo!()".len();
+        }
+
+        if win_end >= doc_len {
+            break;
+        }
+        let next = doc.floor_char_boundary(win_start.saturating_add(LINT_SCAN_WINDOW_BYTES));
+        if next <= win_start {
+            break;
+        }
+        win_start = next;
     }
 
     diags
@@ -145,16 +202,11 @@ fn code_completions() -> Extension {
     ];
 
     completion_source_fn(move |ctx| {
-        let info = ctx.doc.line_info_at(ctx.pos);
-        let line = ctx.doc.line_text(info.index);
-        let local = (ctx.pos - info.from).min(line.len());
-        let before = &line[..local];
-
-        let word_start = before
-            .rfind(|c: char| !c.is_alphanumeric() && c != '_' && c != '!')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        let prefix = &before[word_start..];
+        let (from, prefix) =
+            match ctx.match_before(|c: char| c.is_alphanumeric() || c == '_' || c == '!') {
+                Some(r) => (r.start, ctx.doc.slice_str(r).into_owned()),
+                None => (ctx.pos, String::new()),
+            };
         if prefix.is_empty() && !ctx.explicit {
             return None;
         }
@@ -178,7 +230,7 @@ fn code_completions() -> Extension {
             return None;
         }
         Some(CompletionResult {
-            from: info.from + word_start,
+            from,
             to: ctx.pos,
             options,
         })
@@ -204,7 +256,7 @@ impl CodeIdeTab {
                 auto_indent(),
                 code_folding(),
                 lint_ext(),
-                linter_fn(demo_linter),
+                async_linter_fn(Duration::from_millis(250), demo_linter),
                 autocomplete_ext(),
                 code_completions(),
                 search_ext(),
