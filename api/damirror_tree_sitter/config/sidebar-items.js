@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["map_capture_name"],"struct":["InlineInjection","TreeSitterConfig"],"type":["CaptureMapper"]};

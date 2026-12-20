@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["close_lint_panel","lint","lint_decorations","lint_gutter","lint_keymap","lint_tooltip","next_diagnostic","open_lint_panel","previous_diagnostic","toggle_lint_panel"]};
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_ASYNC_LINT_DELAY"],"fn":["async_linter","async_linter_fn","close_lint_panel","lint","lint_decorations","lint_gutter","lint_keymap","lint_tooltip","next_diagnostic","open_lint_panel","previous_diagnostic","toggle_lint_panel"]};

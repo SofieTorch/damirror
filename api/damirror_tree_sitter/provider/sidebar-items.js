@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["tree_sitter_language"],"struct":["TreeSitterFoldService","TreeSitterIndentService","TreeSitterProvider"]};
