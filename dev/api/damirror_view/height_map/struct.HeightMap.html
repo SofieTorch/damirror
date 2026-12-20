@@ -8,9 +8,9 @@ and <code>total_height</code>.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.reset" class="method"><a class="src rightside" href="../../src/damirror_view/height_map.rs.html#699-704">Source</a><h4 class="code-header">pub fn <a href="#method.reset" class="fn">reset</a>(&amp;mut self, line_count: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>, default_height: Pixels)</h4></section></summary><div class="docblock"><p>Resets the height map for a new line count or default line height in <code>O(1)</code> time.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.apply_changes" class="method"><a class="src rightside" href="../../src/damirror_view/height_map.rs.html#708-778">Source</a><h4 class="code-header">pub fn <a href="#method.apply_changes" class="fn">apply_changes</a>(
     &amp;mut self,
-    old_doc: &amp;<a class="struct" href="../../damirror_state/text/struct.Text.html" title="struct damirror_state::text::Text">Text</a>,
-    new_doc: &amp;<a class="struct" href="../../damirror_state/text/struct.Text.html" title="struct damirror_state::text::Text">Text</a>,
-    changes: &amp;<a class="struct" href="../../damirror_state/change/struct.ChangeSet.html" title="struct damirror_state::change::ChangeSet">ChangeSet</a>,
+    old_doc: &amp;Text,
+    new_doc: &amp;Text,
+    changes: &amp;ChangeSet,
     default_height: Pixels,
 )</h4></section></summary><div class="docblock"><p>Incrementally updates <code>HeightMap</code> in response to a document <code>ChangeSet</code> in <code>O(K log R)</code>
 time, preserving exact measured heights of all untouched lines above and below each edit.</p>

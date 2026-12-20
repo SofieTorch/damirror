@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["default_keymap"]};
+window.SIDEBAR_ITEMS = {"fn":["cut_line_on_empty_selection","default_keymap"]};
