@@ -366,3 +366,30 @@ fn perf_syntax_tree_build_and_node_at_large_doc() {
         "SyntaxTree::node_at degraded to O(N) linear scan: {elapsed_query:?} > {query_limit:?}"
     );
 }
+
+#[test]
+fn perf_incremental_rust_language_edits_on_20k_lines() {
+    let doc = generate_rust_doc(20_000); // ~1.1 MB of Rust code
+    let mut state = EditorState::create(doc, rust_language());
+    let mid = state.doc().line_info(10_000).to;
+
+    let start = Instant::now();
+    for i in 0..20usize {
+        let pos = mid + i;
+        state = state
+            .update(TransactionSpec::new().insert(pos, "x").cursor(pos + 1))
+            .unwrap()
+            .into_state();
+    }
+    let elapsed = start.elapsed();
+    let avg = elapsed / 20;
+    eprintln!(
+        "[perf] rust_language() incremental typing (20 edits on 20k Rust lines): total={elapsed:?}, avg={avg:?}"
+    );
+
+    let limit = budget(600, 80);
+    assert!(
+        elapsed <= limit,
+        "rust_language() degraded to full-doc reparse on edits: {elapsed:?} > {limit:?}"
+    );
+}

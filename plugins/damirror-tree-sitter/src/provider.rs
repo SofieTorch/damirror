@@ -1,6 +1,7 @@
 //! `damirror-language` plugin adapters (`TreeSitterProvider`, `TreeSitterFoldService`,
 //! `TreeSitterIndentService`, and [`tree_sitter_language`]).
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use damirror_language::{
@@ -10,13 +11,9 @@ use damirror_language::{
 use damirror_state::{ChangeSet, Extension, IntoExtension, Text};
 
 use crate::config::TreeSitterConfig;
-use crate::session::TreeSitterSession;
+use crate::session::{LARGE_DOC_VIEWPORT_THRESHOLD_BYTES, TreeSitterSession};
 
-#[derive(Default)]
-struct CachedFolds {
-    version_id: u64,
-    ranges: Arc<[FoldRange]>,
-}
+const MAX_INDENT_SCAN_BYTES: usize = 1_024;
 
 /// Incremental [`SyntaxProvider`] backed by a [`TreeSitterSession`].
 pub struct TreeSitterProvider {
@@ -80,63 +77,55 @@ impl SyntaxProvider for TreeSitterProvider {
         };
         session.parse_incremental(old_doc, new_doc, changes)
     }
+
+    fn large_doc_viewport_threshold(&self) -> Option<usize> {
+        Some(LARGE_DOC_VIEWPORT_THRESHOLD_BYTES)
+    }
+
+    fn tokenize_viewport(&self, doc: &Text, viewport: Range<usize>) -> Option<Vec<Token>> {
+        let Ok(mut session) = self.session.lock() else {
+            return None;
+        };
+        Some(session.tokenize_viewport(doc, viewport))
+    }
 }
 
 /// Syntax-tree-driven [`FoldService`] backed by Tree-sitter AST nodes and/or `folds.scm`.
 ///
-/// Extracts fold ranges lazily from the shared [`TreeSitterSession`]'s already-parsed
-/// Tree-sitter tree and caches them by `doc.version_id()` for `O(log F)` lookups, adding
-/// zero work to keystrokes when folds are not queried.
+/// Queries each requested line directly from the shared [`TreeSitterSession`]'s parsed
+/// Tree-sitter tree in `O(depth)` time via `TreeCursor::goto_first_child_for_byte`,
+/// avoiding full-AST walks on every keystroke.
 pub struct TreeSitterFoldService {
     session: Arc<Mutex<TreeSitterSession>>,
-    cache: Mutex<CachedFolds>,
 }
 
 impl TreeSitterFoldService {
     pub fn new(config: Arc<TreeSitterConfig>) -> Self {
         Self {
             session: Arc::new(Mutex::new(TreeSitterSession::new(config))),
-            cache: Mutex::new(CachedFolds::default()),
         }
     }
 
     fn from_shared_session(session: Arc<Mutex<TreeSitterSession>>) -> Self {
-        Self {
-            session,
-            cache: Mutex::new(CachedFolds::default()),
-        }
-    }
-
-    fn folds_for_doc(&self, doc: &Text) -> Arc<[FoldRange]> {
-        let vid = doc.version_id();
-        if let Ok(cache) = self.cache.lock()
-            && cache.version_id == vid
-        {
-            return Arc::clone(&cache.ranges);
-        }
-
-        let ranges: Arc<[FoldRange]> = if let Ok(mut session) = self.session.lock() {
-            if session.last_doc_version() != vid {
-                let _ = session.parse(doc);
-            }
-            session.extract_folds(doc).into()
-        } else {
-            Arc::from([])
-        };
-
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.version_id = vid;
-            cache.ranges = Arc::clone(&ranges);
-        }
-        ranges
+        Self { session }
     }
 }
 
 impl FoldService for TreeSitterFoldService {
     fn foldable_range(&self, doc: &Text, line: usize) -> Option<FoldRange> {
-        let ranges = self.folds_for_doc(doc);
-        let idx = ranges.binary_search_by_key(&line, |r| r.start_line).ok()?;
-        Some(ranges[idx])
+        let Ok(mut session) = self.session.lock() else {
+            return None;
+        };
+        let vid = doc.version_id();
+        if session.last_doc_version() != vid {
+            // Never trigger a synchronous full-file Tree-sitter parse from the gutter on
+            // multi-hundred-megabyte documents exceeding the viewport threshold.
+            if doc.len_bytes() > LARGE_DOC_VIEWPORT_THRESHOLD_BYTES {
+                return None;
+            }
+            let _ = session.parse(doc);
+        }
+        session.foldable_range_at_line(doc, line)
     }
 }
 
@@ -188,12 +177,21 @@ impl TreeSitterIndentService {
 impl IndentService for TreeSitterIndentService {
     fn line_indent(&self, ctx: &IndentContext<'_>) -> Option<usize> {
         let tab = ctx.tab_size;
-        let line_text = ctx.line_text();
-        let trimmed = line_text.trim_start();
+        let line_info = ctx.doc.line_info(ctx.line_index);
+        let line_probe_end = ctx.doc.floor_char_boundary(
+            line_info
+                .from
+                .saturating_add(MAX_INDENT_SCAN_BYTES)
+                .min(line_info.to),
+        );
+        let line_prefix = ctx.doc.slice_str(line_info.from..line_probe_end);
+        let trimmed = line_prefix.trim_start();
         let is_dedent = self.starts_with_dedent(trimmed);
 
-        // Fast path: `ctx.doc` matches `ctx.state.doc()` (e.g. `get_indentation`, re-indent).
-        if ctx.doc.version_id() == ctx.state.doc().version_id()
+        // Fast path: `ctx.doc` matches `ctx.state.doc()` and is below the huge-doc threshold
+        // (avoids triggering full-file lazy tree materialization on 200 MB files).
+        if ctx.doc.len_bytes() <= LARGE_DOC_VIEWPORT_THRESHOLD_BYTES
+            && ctx.doc.version_id() == ctx.state.doc().version_id()
             && let Some(tree) = ctx.syntax_tree()
             && !tree.is_empty()
         {
@@ -204,17 +202,31 @@ impl IndentService for TreeSitterIndentService {
             return Some(depth * tab);
         }
 
-        // Post-Enter path inside `auto_indent`: compute from previous line's indent +
-        // trailing indent triggers (handles `{`, `(`, `[`, and Python `:`) and dedents.
-        let prev = ctx.prev_line_text()?;
-        let base_spaces: usize = prev
+        // Post-Enter / large-doc path: bounded O(1) prefix & suffix inspection on preceding line.
+        let prev_idx = ctx.line_index.checked_sub(1)?;
+        let prev_info = ctx.doc.line_info(prev_idx);
+        let prev_lead_end = ctx.doc.floor_char_boundary(
+            prev_info
+                .from
+                .saturating_add(MAX_INDENT_SCAN_BYTES)
+                .min(prev_info.to),
+        );
+        let prev_lead = ctx.doc.slice_str(prev_info.from..prev_lead_end);
+        let base_spaces: usize = prev_lead
             .bytes()
             .take_while(|&b| b == b' ' || b == b'\t')
             .map(|b| if b == b'\t' { tab } else { 1 })
             .sum();
 
-        let prev_trimmed = prev.trim_end();
-        let opens = prev_trimmed
+        let prev_tail_start = ctx.doc.floor_char_boundary(
+            prev_info
+                .to
+                .saturating_sub(MAX_INDENT_SCAN_BYTES)
+                .max(prev_info.from),
+        );
+        let prev_tail = ctx.doc.slice_str(prev_tail_start..prev_info.to);
+        let opens = prev_tail
+            .trim_end()
             .chars()
             .next_back()
             .is_some_and(|ch| self.config.indent_triggers.contains(&ch));

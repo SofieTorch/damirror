@@ -91,8 +91,10 @@ jobs:
           cargo test -p damirror-tree-sitter --all-features
           cargo test -p damirror --test fuzz_state_machine
 
-      - name: Run release performance scaling guards
-        run: cargo test --release -p damirror --test perf_scale -- --nocapture
+      - name: Run release performance scaling & million-line stress guards
+        run: |
+          cargo test --release -p damirror --test perf_scale -- --nocapture
+          cargo test --release -p damirror --test million_line_stress -- --nocapture
 
       - name: Smoke-test Criterion benchmarks
         run: cargo test -p damirror --bench editor_bench
@@ -355,9 +357,9 @@ jobs:
       - name: Check all examples compile
         run: cargo check --workspace --examples
 
-      - name: Run CoreText, example smoke, interactive E2E, and regression suites
+      - name: Run CoreText, example smoke, interactive E2E, stress, and regression suites
         run: |
-          cargo test -p damirror --test cursor_navigation --test examples_smoke --test regressions --test e2e_interactive
+          cargo test -p damirror --test cursor_navigation --test examples_smoke --test regressions --test e2e_interactive --test e2e_stress_large_doc
           cargo test -p e2e-inspector --test smoke
 
   docs-site:

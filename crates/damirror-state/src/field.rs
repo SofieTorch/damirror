@@ -46,11 +46,18 @@ pub trait StateField: Send + Sync + 'static {
 
     /// Computes the next value in response to a [`Transaction`].
     fn update(&self, value: Self::Value, tr: &Transaction) -> Self::Value;
+
+    /// Zero-clone fast-path update hook: return `None` to keep the existing `Arc<Self::Value>`
+    /// untouched (skipping both `Self::Value::clone()` and dynamic facet re-evaluation when
+    /// nothing changed), or `Some(next)` to store a new value.
+    fn update_ref(&self, value: &Self::Value, tr: &Transaction) -> Option<Self::Value> {
+        Some(self.update(value.clone(), tr))
+    }
 }
 
 type ErasedValue = Arc<dyn Any + Send + Sync>;
 type FieldCreateFn = Arc<dyn Fn(&EditorState) -> ErasedValue + Send + Sync>;
-type FieldUpdateFn = Arc<dyn Fn(&dyn Any, &Transaction) -> ErasedValue + Send + Sync>;
+type FieldUpdateFn = Arc<dyn Fn(&ErasedValue, &Transaction) -> ErasedValue + Send + Sync>;
 
 /// Type-erased runtime descriptor for a [`StateField`] or [`StateFieldKey`].
 #[derive(Clone)]
@@ -180,10 +187,13 @@ impl<F: StateField> StateFieldExt<F> {
             }),
             update_fn: Arc::new(move |raw_prev, tr| {
                 let prev = raw_prev
+                    .as_ref()
                     .downcast_ref::<F::Value>()
-                    .expect("StateField value TypeId mismatch")
-                    .clone();
-                Arc::new(field_for_update.update(prev, tr)) as Arc<dyn Any + Send + Sync>
+                    .expect("StateField value TypeId mismatch");
+                match field_for_update.update_ref(prev, tr) {
+                    Some(next) => Arc::new(next) as ErasedValue,
+                    None => Arc::clone(raw_prev),
+                }
             }),
         }
     }
@@ -278,6 +288,7 @@ impl<T: Clone + Send + Sync + 'static> StateFieldKey<T> {
             create_fn: Arc::new(move |state| Arc::new(create(state)) as ErasedValue),
             update_fn: Arc::new(move |raw_prev, tr| {
                 let prev = raw_prev
+                    .as_ref()
                     .downcast_ref::<T>()
                     .expect("StateFieldKey value TypeId mismatch")
                     .clone();

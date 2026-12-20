@@ -2,6 +2,8 @@
 //! (`StateField`, `ChangeSet::invert`, `ChangeSet::compose`) and `damirror-view`
 //! (`KeymapFacet`) APIs — with CodeMirror-style typing coalescing.
 
+use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Platform-portable monotonic timestamp: uses `std::time::Instant` natively
@@ -37,7 +39,7 @@ impl HistoryTime {
 
 use damirror_state::{
     AddToHistory, Assoc, ChangeSet, ChangeSpec, EditorSelection, EditorState, Extension,
-    IntoExtension, StateField, StateFieldExt, Transaction, TransactionSpec, UserEvent,
+    IntoExtension, MapMode, StateField, StateFieldExt, Transaction, TransactionSpec, UserEvent,
 };
 use damirror_view::{EditorView, KeyBinding, keymap};
 use gpui::Context;
@@ -47,6 +49,11 @@ use gpui::Context;
 pub struct HistoryConfig {
     /// Maximum number of undo groups kept in memory (default `200`).
     pub max_depth: usize,
+    /// Soft byte budget across undo + redo entries (default `64 MiB`).
+    /// When exceeded, the oldest undo entries are evicted (always retaining at least
+    /// the most recent entry while `max_depth > 0`) so repeated giant pastes/deletes
+    /// on multi-hundred-megabyte documents cannot OOM the process.
+    pub max_bytes: usize,
     /// Time window within which consecutive typing or deleting edits coalesce into
     /// a single undo group (default `500ms`).
     pub new_group_delay: Duration,
@@ -56,10 +63,16 @@ impl Default for HistoryConfig {
     fn default() -> Self {
         Self {
             max_depth: 200,
+            max_bytes: 64 * 1024 * 1024,
             new_group_delay: Duration::from_millis(500),
         }
     }
 }
+
+/// Cap on consecutive single-character edits merged into one coalesced undo group
+/// (ensures bounded `compose` cost and deterministic undo granularity even on `wasm32`
+/// where `elapsed_since` is `Duration::ZERO`).
+const MAX_COALESCED_STEPS: u16 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventKind {
@@ -75,24 +88,129 @@ struct HistoryEntry {
     selection_after: EditorSelection,
     kind: EventKind,
     timestamp: HistoryTime,
+    coalesced_steps: u16,
+    approx_bytes: usize,
+}
+
+impl HistoryEntry {
+    fn estimate_bytes(
+        inverse: &ChangeSet,
+        before: &EditorSelection,
+        after: &EditorSelection,
+    ) -> usize {
+        let mut bytes = 128usize;
+        inverse.iter_changes(|_, _, _, _, ins| {
+            bytes = bytes.saturating_add(ins.len() + 32);
+        });
+        bytes = bytes.saturating_add(
+            (before.ranges().len() + after.ranges().len())
+                .saturating_mul(std::mem::size_of::<damirror_state::SelectionRange>()),
+        );
+        bytes
+    }
+
+    fn new(
+        inverse: ChangeSet,
+        selection_before: EditorSelection,
+        selection_after: EditorSelection,
+        kind: EventKind,
+        timestamp: HistoryTime,
+        coalesced_steps: u16,
+    ) -> Self {
+        let approx_bytes = Self::estimate_bytes(&inverse, &selection_before, &selection_after);
+        Self {
+            inverse,
+            selection_before,
+            selection_after,
+            kind,
+            timestamp,
+            coalesced_steps,
+            approx_bytes,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct HistoryInner {
+    done: VecDeque<Arc<HistoryEntry>>,
+    undone: VecDeque<Arc<HistoryEntry>>,
+    total_bytes: usize,
+}
+
+impl HistoryInner {
+    fn push_done(&mut self, entry: HistoryEntry, config: HistoryConfig) {
+        if config.max_depth == 0 {
+            self.done.clear();
+            self.total_bytes = self.undone.iter().map(|e| e.approx_bytes).sum();
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(entry.approx_bytes);
+        self.done.push_back(Arc::new(entry));
+        self.enforce_limits(config);
+    }
+
+    fn push_undone(&mut self, entry: HistoryEntry, config: HistoryConfig) {
+        self.total_bytes = self.total_bytes.saturating_add(entry.approx_bytes);
+        self.undone.push_back(Arc::new(entry));
+        while self.undone.len() > config.max_depth.max(1)
+            || (self.total_bytes > config.max_bytes && self.undone.len() > 1)
+        {
+            if let Some(evicted) = self.undone.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.approx_bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn clear_undone(&mut self) {
+        for e in self.undone.drain(..) {
+            self.total_bytes = self.total_bytes.saturating_sub(e.approx_bytes);
+        }
+    }
+
+    fn enforce_limits(&mut self, config: HistoryConfig) {
+        while self.done.len() > config.max_depth
+            || (self.total_bytes > config.max_bytes && self.done.len() > 1)
+        {
+            if let Some(evicted) = self.done.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.approx_bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn recompute_total_bytes(&mut self) {
+        self.total_bytes = self
+            .done
+            .iter()
+            .chain(self.undone.iter())
+            .fold(0usize, |acc, e| acc.saturating_add(e.approx_bytes));
+    }
 }
 
 /// Persistent undo/redo stacks stored in [`EditorState`] via [`HistoryField`].
 #[derive(Clone, Debug, Default)]
 pub struct HistoryState {
-    done: Vec<HistoryEntry>,
-    undone: Vec<HistoryEntry>,
+    inner: Arc<HistoryInner>,
 }
 
 impl HistoryState {
     #[inline]
     pub fn undo_depth(&self) -> usize {
-        self.done.len()
+        self.inner.done.len()
     }
 
     #[inline]
     pub fn redo_depth(&self) -> usize {
-        self.undone.len()
+        self.inner.undone.len()
+    }
+
+    /// Approximate heap memory currently retained by undo and redo entries (in bytes).
+    #[inline]
+    pub fn approx_bytes(&self) -> usize {
+        self.inner.total_bytes
     }
 }
 
@@ -112,105 +230,148 @@ impl StateField for HistoryField {
         HistoryState::default()
     }
 
-    fn update(&self, mut value: HistoryState, tr: &Transaction) -> HistoryState {
-        if let Some(eff) = tr.effects_of::<HistoryEffect>().next() {
-            let now = HistoryTime::now();
-            if eff.is_redo {
-                if value.undone.pop().is_some()
-                    && let Ok(inv) = tr.changes().invert(tr.start_state().doc())
-                {
-                    value.done.push(HistoryEntry {
-                        inverse: inv,
-                        selection_before: tr.start_state().selection().clone(),
-                        selection_after: tr.new_selection().clone(),
-                        kind: EventKind::Other,
-                        timestamp: now,
-                    });
-                }
-            } else if value.done.pop().is_some()
-                && let Ok(inv) = tr.changes().invert(tr.start_state().doc())
-            {
-                value.undone.push(HistoryEntry {
-                    inverse: inv,
-                    selection_before: tr.start_state().selection().clone(),
-                    selection_after: tr.new_selection().clone(),
-                    kind: EventKind::Other,
-                    timestamp: now,
-                });
-            }
-            return value;
+    fn update(&self, value: HistoryState, tr: &Transaction) -> HistoryState {
+        self.update_ref(&value, tr).unwrap_or(value)
+    }
+
+    fn update_ref(&self, value: &HistoryState, tr: &Transaction) -> Option<HistoryState> {
+        let hist_effect = tr.effects_of::<HistoryEffect>().next();
+        if hist_effect.is_none() && !tr.doc_changed() {
+            // Zero-copy fast path for cursor moves, selections, hovers, and unrelated effects.
+            return None;
         }
 
-        if !tr.doc_changed() {
-            return value;
+        let mut next = (*value.inner).clone();
+
+        if let Some(eff) = hist_effect {
+            let now = HistoryTime::now();
+            if eff.is_redo {
+                if let Some(popped) = next.undone.pop_back() {
+                    next.total_bytes = next.total_bytes.saturating_sub(popped.approx_bytes);
+                    if let Ok(inv) = tr.changes().invert(tr.start_state().doc()) {
+                        next.push_done(
+                            HistoryEntry::new(
+                                inv,
+                                tr.start_state().selection().clone(),
+                                tr.new_selection().clone(),
+                                EventKind::Other,
+                                now,
+                                1,
+                            ),
+                            self.config,
+                        );
+                    }
+                }
+            } else if let Some(popped) = next.done.pop_back() {
+                next.total_bytes = next.total_bytes.saturating_sub(popped.approx_bytes);
+                if let Ok(inv) = tr.changes().invert(tr.start_state().doc()) {
+                    next.push_undone(
+                        HistoryEntry::new(
+                            inv,
+                            tr.start_state().selection().clone(),
+                            tr.new_selection().clone(),
+                            EventKind::Other,
+                            now,
+                            1,
+                        ),
+                        self.config,
+                    );
+                }
+            }
+            return Some(HistoryState {
+                inner: Arc::new(next),
+            });
         }
 
         if matches!(tr.annotation::<AddToHistory>(), Some(AddToHistory(false))) {
             // Rebase existing undo/redo stacks over the non-history change so subsequent
             // Undo/Redo preserves non-history edits and never fails with LengthMismatch.
-            rebase_stack(&mut value.done, tr.changes());
-            rebase_stack(&mut value.undone, tr.changes());
-            return value;
+            rebase_stack(&mut next.done, tr.changes());
+            rebase_stack(&mut next.undone, tr.changes());
+            next.recompute_total_bytes();
+            next.enforce_limits(self.config);
+            return Some(HistoryState {
+                inner: Arc::new(next),
+            });
         }
 
         let Ok(inverse) = tr.changes().invert(tr.start_state().doc()) else {
-            return value;
+            return None;
         };
 
         let kind = classify_event(tr);
         let now = HistoryTime::now();
 
-        let coalesced = if matches!(kind, EventKind::Input | EventKind::Delete)
+        let mut coalesced = false;
+        if matches!(kind, EventKind::Input | EventKind::Delete)
             && !contains_newline(tr)
-            && let Some(prev) = value.done.last_mut()
-            && prev.kind == kind
-            && now.elapsed_since(prev.timestamp) <= self.config.new_group_delay
-            && prev.selection_after == *tr.start_state().selection()
+            && let Some(prev_arc) = next.done.back_mut()
+            && prev_arc.kind == kind
+            && prev_arc.coalesced_steps < MAX_COALESCED_STEPS
+            && now.elapsed_since(prev_arc.timestamp) <= self.config.new_group_delay
+            && prev_arc.selection_after == *tr.start_state().selection()
+            && let Ok(merged_inv) = inverse.compose(&prev_arc.inverse)
         {
-            if let Ok(merged_inv) = inverse.compose(&prev.inverse) {
-                prev.inverse = merged_inv;
-                prev.selection_after = tr.new_selection().clone();
-                prev.timestamp = now;
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-
-        if !coalesced {
-            value.done.push(HistoryEntry {
-                inverse,
-                selection_before: tr.start_state().selection().clone(),
-                selection_after: tr.new_selection().clone(),
+            let old_bytes = prev_arc.approx_bytes;
+            let merged_entry = HistoryEntry::new(
+                merged_inv,
+                prev_arc.selection_before.clone(),
+                tr.new_selection().clone(),
                 kind,
-                timestamp: now,
-            });
-            if value.done.len() > self.config.max_depth {
-                value.done.remove(0);
-            }
+                now,
+                prev_arc.coalesced_steps.saturating_add(1),
+            );
+            next.total_bytes = next
+                .total_bytes
+                .saturating_sub(old_bytes)
+                .saturating_add(merged_entry.approx_bytes);
+            *prev_arc = Arc::new(merged_entry);
+            coalesced = true;
         }
 
-        value.undone.clear();
-        value
+        if !coalesced {
+            next.push_done(
+                HistoryEntry::new(
+                    inverse,
+                    tr.start_state().selection().clone(),
+                    tr.new_selection().clone(),
+                    kind,
+                    now,
+                    1,
+                ),
+                self.config,
+            );
+        } else {
+            next.enforce_limits(self.config);
+        }
+
+        next.clear_undone();
+        Some(HistoryState {
+            inner: Arc::new(next),
+        })
     }
 }
 
-fn rebase_stack(stack: &mut Vec<HistoryEntry>, ext_changes: &ChangeSet) {
+fn rebase_stack(stack: &mut VecDeque<Arc<HistoryEntry>>, ext_changes: &ChangeSet) {
     if stack.is_empty() {
         return;
     }
     let mut cur_ext = ext_changes.clone();
     let mut kept_rev = Vec::with_capacity(stack.len());
-    for mut entry in stack.drain(..).rev() {
-        if let Some((rebased_inv, next_ext)) = rebase_over_external(&entry.inverse, &cur_ext) {
+    for entry_arc in stack.drain(..).rev() {
+        if let Some((rebased_inv, next_ext)) = rebase_over_external(&entry_arc.inverse, &cur_ext) {
             let cur_desc = cur_ext.desc();
             let next_desc = next_ext.desc();
-            entry.selection_after = entry.selection_after.map(&cur_desc);
-            entry.selection_before = entry.selection_before.map(&next_desc);
-            entry.inverse = rebased_inv;
-            kept_rev.push(entry);
+            let sel_after = entry_arc.selection_after.map(&cur_desc);
+            let sel_before = entry_arc.selection_before.map(&next_desc);
+            kept_rev.push(Arc::new(HistoryEntry::new(
+                rebased_inv,
+                sel_before,
+                sel_after,
+                entry_arc.kind,
+                entry_arc.timestamp,
+                entry_arc.coalesced_steps,
+            )));
             cur_ext = next_ext;
         } else {
             // Stop at the first entry whose edited range conflicts with the external edit;
@@ -219,10 +380,11 @@ fn rebase_stack(stack: &mut Vec<HistoryEntry>, ext_changes: &ChangeSet) {
         }
     }
     kept_rev.reverse();
-    *stack = kept_rev;
+    *stack = VecDeque::from(kept_rev);
 }
 
-/// Rebases two concurrent `ChangeSet`s (`a` and `b`) that share the same base document.
+/// Rebases two concurrent `ChangeSet`s (`a` and `b`) that share the same base document
+/// in `O(|a| + |b|)` time via monotonic `ChangeDescTable` sweeps.
 /// Returns `Some((a_over_b, b_over_a))` when their edited ranges are disjoint, or `None`
 /// if any edits overlap or touch at the same insertion point.
 fn rebase_over_external(a: &ChangeSet, b: &ChangeSet) -> Option<(ChangeSet, ChangeSet)> {
@@ -262,11 +424,12 @@ fn rebase_over_external(a: &ChangeSet, b: &ChangeSet) -> Option<(ChangeSet, Chan
         }
     }
 
-    let b_desc = b.desc();
+    let b_table = b.desc().build_map_table();
+    let mut b_cursor = 0usize;
     let mut a_specs = Vec::with_capacity(a_ops.len());
     for (from, to, ins) in &a_ops {
-        let nf = b_desc.map_pos(*from, Assoc::After);
-        let nt = b_desc.map_pos(*to, Assoc::Before);
+        let nf = b_table.map_pos_monotonic(&mut b_cursor, *from, Assoc::After, MapMode::Simple)?;
+        let nt = b_table.map_pos_monotonic(&mut b_cursor, *to, Assoc::Before, MapMode::Simple)?;
         if nf > nt {
             return None;
         }
@@ -274,11 +437,12 @@ fn rebase_over_external(a: &ChangeSet, b: &ChangeSet) -> Option<(ChangeSet, Chan
     }
     let a_over_b = ChangeSet::from_specs(b.len_after(), a_specs).ok()?;
 
-    let a_desc = a.desc();
+    let a_table = a.desc().build_map_table();
+    let mut a_cursor = 0usize;
     let mut b_specs = Vec::with_capacity(b_ops.len());
     for (from, to, ins) in &b_ops {
-        let nf = a_desc.map_pos(*from, Assoc::After);
-        let nt = a_desc.map_pos(*to, Assoc::Before);
+        let nf = a_table.map_pos_monotonic(&mut a_cursor, *from, Assoc::After, MapMode::Simple)?;
+        let nt = a_table.map_pos_monotonic(&mut a_cursor, *to, Assoc::Before, MapMode::Simple)?;
         if nf > nt {
             return None;
         }
@@ -312,7 +476,7 @@ fn contains_newline(tr: &Transaction) -> bool {
 /// Builds an undo [`TransactionSpec`] for `state`, or `None` if history is empty / unregistered.
 pub fn undo_spec(state: &EditorState) -> Option<TransactionSpec> {
     let hist = state.try_field::<HistoryField>()?;
-    let top = hist.done.last()?;
+    let top = hist.inner.done.back()?;
     if top.inverse.len_before() != state.doc().len_bytes() {
         return None;
     }
@@ -330,7 +494,7 @@ pub fn undo_spec(state: &EditorState) -> Option<TransactionSpec> {
 /// Builds a redo [`TransactionSpec`] for `state`, or `None` if redo stack is empty / unregistered.
 pub fn redo_spec(state: &EditorState) -> Option<TransactionSpec> {
     let hist = state.try_field::<HistoryField>()?;
-    let top = hist.undone.last()?;
+    let top = hist.inner.undone.back()?;
     if top.inverse.len_before() != state.doc().len_bytes() {
         return None;
     }

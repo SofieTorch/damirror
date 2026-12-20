@@ -1,4 +1,4 @@
-//! Virtualized vertical [`HeightMap`] (Fenwick tree), dual-path per-line [`LaidOutLine`]
+//! Virtualized vertical [`HeightMap`] (sparse `f64` B-tree), dual-path per-line [`LaidOutLine`]
 //! (`Uniform` via GPUI `WrappedLine` + `Rich` via GPUI `ShapedLine` for mixed inline font
 //! sizes & inline GPUI `AnyElement` widgets), explicit [`LineVisualRow`] / [`VisualRow`]
 //! boxes, and [`LayoutSnapshot`] caching.
@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use damirror_state::{Affinity, Assoc, ChangeSet, EditorState, LineInfo, RangeSet, Text};
+use damirror_state::{Affinity, Assoc, EditorState, LineInfo, RangeSet, Text};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Entity, Font, FontFeatures, FontStyle, FontWeight,
     Hsla, Pixels, Point, ShapedLine, SharedString, Size, TextRun, UnderlineStyle, Window,
@@ -15,266 +15,31 @@ use gpui::{
 
 use crate::decoration::{Decoration, LineStyle, MarkStyle};
 use crate::display_map::{LinePiece, LineProjection};
+pub use crate::height_map::HeightMap;
 use crate::theme::EditorTheme;
 use crate::view::EditorView;
 
-// ---------------------------------------------------------------------------
-// HeightMap — O(log N) Fenwick tree for variable-height virtualized lines
-// ---------------------------------------------------------------------------
+/// Maximum UTF-8 bytes sent to the platform text shaper for a single logical line so
+/// multi-megabyte minified single-line files never freeze CoreText / DirectWrite / HarfBuzz.
+const MAX_SHAPED_LINE_BYTES: usize = 20_000;
 
-/// Tracks estimated and exact measured vertical heights for every logical line
-/// in `O(log N)` query and update time via a Binary Indexed Tree (Fenwick tree).
-///
-/// Continuation lines hidden inside a multi-line `Decoration::Replace { block: true }`
-/// store height `0.0` so `HeightMap` remains 1-to-1 with logical lines while preserving
-/// exact `y_of_line` and `total_height`.
-#[derive(Clone, Debug)]
-pub struct HeightMap {
-    heights: Vec<f32>,
-    bit: Vec<f32>,
-    default_height: f32,
+#[inline]
+fn sanitize_positive_px(p: Pixels, fallback: f32) -> Pixels {
+    let v = f32::from(p);
+    if v.is_finite() {
+        px(v.max(1.0))
+    } else {
+        px(fallback)
+    }
 }
 
-impl HeightMap {
-    /// Initializes a `HeightMap` for `line_count` lines using `default_height` as estimate.
-    pub fn new(line_count: usize, default_height: Pixels) -> Self {
-        let count = line_count.max(1);
-        let h = f32::from(default_height).max(1.0);
-        let mut map = Self {
-            heights: vec![h; count],
-            bit: vec![0.0; count + 1],
-            default_height: h,
-        };
-        map.rebuild_bit();
-        map
-    }
-
-    /// Resets the height map for a new line count or default line height.
-    pub fn reset(&mut self, line_count: usize, default_height: Pixels) {
-        let count = line_count.max(1);
-        let h = f32::from(default_height).max(1.0);
-        self.default_height = h;
-        self.heights.clear();
-        self.heights.resize(count, h);
-        self.bit.clear();
-        self.bit.resize(count + 1, 0.0);
-        self.rebuild_bit();
-    }
-
-    /// Incrementally updates `HeightMap` in response to a document `ChangeSet`,
-    /// preserving the exact measured heights of all untouched lines above and below
-    /// each edited range (matching CodeMirror 6's `HeightMap::applyChanges`).
-    pub fn apply_changes(
-        &mut self,
-        old_doc: &Text,
-        new_doc: &Text,
-        changes: &ChangeSet,
-        default_height: Pixels,
-    ) {
-        let h = f32::from(default_height).max(1.0);
-        self.default_height = h;
-        let new_count = new_doc.len_lines().max(1);
-
-        if self.heights.len() != old_doc.len_lines().max(1) {
-            self.reset(new_count, default_height);
-            return;
-        }
-        if changes.is_empty() {
-            return;
-        }
-
-        let mut line_splices: Vec<(usize, usize, usize)> = Vec::new();
-        changes.iter_changes(|from_a, to_a, from_b, to_b, _| {
-            let old_start = old_doc.line_of_byte(from_a);
-            let old_end = old_doc.line_of_byte(to_a);
-            let new_start = new_doc.line_of_byte(from_b);
-            let new_end = new_doc.line_of_byte(to_b);
-            let new_line_span = new_end - new_start + 1;
-
-            if let Some(last) = line_splices.last_mut()
-                && old_start <= last.1
-            {
-                last.1 = old_end;
-                last.2 = last.2 + new_line_span - 1;
-            } else {
-                line_splices.push((old_start, old_end, new_line_span));
-            }
-        });
-
-        let mut line_count_changed = self.heights.len() != new_count;
-        for &(old_start, old_end, new_span) in &line_splices {
-            let old_span = old_end - old_start + 1;
-            if old_span != new_span {
-                line_count_changed = true;
-                break;
-            }
-        }
-        // Fast path for same-line edits (99% of typing): no line indices shifted and
-        // measured heights remain valid, so skip the O(N) Fenwick tree rebuild completely.
-        if !line_count_changed {
-            return;
-        }
-
-        if line_splices.len() <= 2 {
-            for (old_start, old_end, new_span) in line_splices.into_iter().rev() {
-                let old_span = old_end - old_start + 1;
-                if old_span == 1 && new_span == 1 {
-                    continue;
-                }
-                if old_span == 1 && new_span > 1 {
-                    let insert_at = (old_start + 1).min(self.heights.len());
-                    self.heights
-                        .splice(insert_at..insert_at, std::iter::repeat_n(h, new_span - 1));
-                } else {
-                    let end_excl = (old_end + 1).min(self.heights.len());
-                    self.heights
-                        .splice(old_start..end_excl, std::iter::repeat_n(h, new_span));
-                }
-            }
-        } else {
-            // Single-pass O(N) rebuild for large multi-cursor / batch line edits.
-            let mut next_heights = Vec::with_capacity(new_count);
-            let mut cursor = 0usize;
-            for (old_start, old_end, new_span) in line_splices {
-                let old_span = old_end - old_start + 1;
-                if old_span == 1 && new_span == 1 {
-                    continue;
-                }
-                if old_span == 1 && new_span > 1 {
-                    let keep_end = (old_start + 1).min(self.heights.len());
-                    if cursor < keep_end {
-                        next_heights.extend_from_slice(&self.heights[cursor..keep_end]);
-                        cursor = keep_end;
-                    }
-                    next_heights.extend(std::iter::repeat_n(h, new_span - 1));
-                } else {
-                    let prefix_end = old_start.min(self.heights.len());
-                    if cursor < prefix_end {
-                        next_heights.extend_from_slice(&self.heights[cursor..prefix_end]);
-                    }
-                    next_heights.extend(std::iter::repeat_n(h, new_span));
-                    cursor = (old_end + 1).min(self.heights.len());
-                }
-            }
-            if cursor < self.heights.len() {
-                next_heights.extend_from_slice(&self.heights[cursor..]);
-            }
-            self.heights = next_heights;
-        }
-
-        if self.heights.len() != new_count {
-            self.heights.resize(new_count, h);
-        }
-        self.bit.resize(self.heights.len() + 1, 0.0);
-        self.rebuild_bit();
-    }
-
-    /// Ensures `len()` matches `line_count` (preserving existing heights if count didn't change).
-    pub fn sync_line_count(&mut self, line_count: usize, default_height: Pixels) {
-        let count = line_count.max(1);
-        let h = f32::from(default_height).max(1.0);
-        if self.heights.len() != count || (self.default_height - h).abs() > 0.01 {
-            self.reset(count, default_height);
-        }
-    }
-
-    fn rebuild_bit(&mut self) {
-        let n = self.heights.len();
-        self.bit.fill(0.0);
-        for i in 1..=n {
-            self.bit[i] += self.heights[i - 1];
-            let parent = i + i.isolate_lowest_one();
-            if parent <= n {
-                self.bit[parent] += self.bit[i];
-            }
-        }
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.heights.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.heights.is_empty()
-    }
-
-    /// Updates line `index`'s measured height in `O(log N)` time (allows `0.0` for folded lines).
-    pub fn set_height(&mut self, index: usize, height: Pixels) -> bool {
-        if index >= self.heights.len() {
-            return false;
-        }
-        let h = f32::from(height).max(0.0);
-        let delta = h - self.heights[index];
-        if delta.abs() < 0.01 {
-            return false;
-        }
-        self.heights[index] = h;
-        let mut i = index + 1;
-        let n = self.heights.len();
-        while i <= n {
-            self.bit[i] += delta;
-            i += i.isolate_lowest_one();
-        }
-        true
-    }
-
-    #[inline]
-    pub fn line_height(&self, index: usize) -> Pixels {
-        px(self
-            .heights
-            .get(index)
-            .copied()
-            .unwrap_or(self.default_height))
-    }
-
-    /// Cumulative Y offset of the top of `line_index` in `O(log N)`.
-    pub fn y_of_line(&self, line_index: usize) -> Pixels {
-        let mut i = line_index.min(self.heights.len());
-        let mut sum = 0.0f32;
-        while i > 0 {
-            sum += self.bit[i];
-            i -= i.isolate_lowest_one();
-        }
-        px(sum)
-    }
-
-    /// Total document content height across all lines in `O(log N)`.
-    #[inline]
-    pub fn total_height(&self) -> Pixels {
-        self.y_of_line(self.heights.len())
-    }
-
-    /// Finds `(line_index, line_top_y)` containing vertical coordinate `y` in `O(log N)`.
-    pub fn line_at_y(&self, y: Pixels) -> (usize, Pixels) {
-        let target = f32::from(y);
-        if target <= 0.0 || self.heights.is_empty() {
-            return (0, px(0.0));
-        }
-
-        let n = self.heights.len();
-        let mut idx = 0usize;
-        let mut acc = 0.0f32;
-        let mut step = 1usize;
-        while (step << 1) <= n {
-            step <<= 1;
-        }
-
-        while step > 0 {
-            let next = idx + step;
-            if next <= n && acc + self.bit[next] <= target {
-                idx = next;
-                acc += self.bit[next];
-            }
-            step >>= 1;
-        }
-
-        if idx >= n {
-            let last = n - 1;
-            return (last, self.y_of_line(last));
-        }
-        (idx, px(acc))
+#[inline]
+fn sanitize_non_neg_px(p: Pixels) -> Pixels {
+    let v = f32::from(p);
+    if v.is_finite() {
+        px(v.max(0.0))
+    } else {
+        px(0.0)
     }
 }
 
@@ -458,30 +223,40 @@ impl LaidOutLine {
                 wrapped,
                 projection,
                 rows,
+                display_len,
                 ..
             } => {
+                if rows.is_empty() {
+                    return px(0.0);
+                }
                 let row = &rows[sub_row.min(rows.len() - 1)];
+                let max_w = row.width.max(px(0.0));
                 if local_byte <= row.local_range.start {
                     px(0.0)
                 } else if local_byte >= row.local_range.end {
-                    row.width
+                    max_w
                 } else {
-                    let disp = projection.local_doc_to_display(local_byte, Assoc::After);
+                    let disp = projection
+                        .local_doc_to_display(local_byte, Assoc::After)
+                        .min(*display_len);
                     (wrapped.unwrapped_layout.x_for_index(disp) - row.unwrapped_start_x)
-                        .clamp(px(0.0), row.width)
+                        .clamp(px(0.0), max_w)
                 }
             }
             Self::Rich {
                 rows, rich_rows, ..
             } => {
-                let idx = sub_row.min(rows.len() - 1);
+                if rows.is_empty() || rich_rows.is_empty() {
+                    return px(0.0);
+                }
+                let idx = sub_row.min(rows.len() - 1).min(rich_rows.len() - 1);
                 let row = &rows[idx];
                 let rrow = &rich_rows[idx];
                 if local_byte <= row.local_range.start {
                     return px(0.0);
                 }
                 if local_byte >= row.local_range.end {
-                    return row.width;
+                    return row.width.max(px(0.0));
                 }
                 for seg in &rrow.segments {
                     match seg {
@@ -496,9 +271,10 @@ impl LaidOutLine {
                                 return *x_offset;
                             }
                             if local_byte <= local_doc_range.end {
-                                let rel = local_byte - local_doc_range.start;
+                                let rel = (local_byte - local_doc_range.start).min(shaped.len);
+                                let seg_w = (*width).max(px(0.0));
                                 return (*x_offset + shaped.x_for_index(rel))
-                                    .clamp(*x_offset, *x_offset + *width);
+                                    .clamp(*x_offset, *x_offset + seg_w);
                             }
                         }
                         RichSegment::Widget {
@@ -511,12 +287,12 @@ impl LaidOutLine {
                                 return *x_offset;
                             }
                             if local_byte <= local_doc_range.end {
-                                return *x_offset + *width;
+                                return *x_offset + (*width).max(px(0.0));
                             }
                         }
                     }
                 }
-                rrow.width
+                rrow.width.max(px(0.0))
             }
         }
     }
@@ -537,6 +313,9 @@ impl LaidOutLine {
                 rows,
                 ..
             } => {
+                if rows.is_empty() {
+                    return (0, Affinity::Downstream);
+                }
                 let row = &rows[sub_row.min(rows.len() - 1)];
                 if row.disp_range.is_empty() || content_x <= px(0.0) {
                     return (row.local_range.start, Affinity::Downstream);
@@ -569,7 +348,10 @@ impl LaidOutLine {
             Self::Rich {
                 rows, rich_rows, ..
             } => {
-                let idx = sub_row.min(rows.len() - 1);
+                if rows.is_empty() || rich_rows.is_empty() {
+                    return (0, Affinity::Downstream);
+                }
+                let idx = sub_row.min(rows.len() - 1).min(rich_rows.len() - 1);
                 let row = &rows[idx];
                 let rrow = &rich_rows[idx];
                 if rrow.segments.is_empty() || content_x <= px(0.0) {
@@ -647,8 +429,18 @@ impl LaidOutLine {
     }
 
     pub fn caret_for_offset(&self, local_byte: usize, affinity: Affinity) -> CaretGeometry {
-        let sub_row = self.sub_row_for_local_offset(local_byte, affinity);
-        let row = &self.rows()[sub_row];
+        let rows = self.rows();
+        if rows.is_empty() {
+            return CaretGeometry {
+                origin: point(px(0.0), px(0.0)),
+                height: px(20.0),
+                sub_row: 0,
+            };
+        }
+        let sub_row = self
+            .sub_row_for_local_offset(local_byte, affinity)
+            .min(rows.len() - 1);
+        let row = &rows[sub_row];
         let x = self.x_for_local_offset_in_row(sub_row, local_byte);
         CaretGeometry {
             origin: point(x, row.y_local_top),
@@ -699,17 +491,13 @@ fn snap_local_to_grapheme(
 fn build_uniform_visual_rows(
     wrapped: &WrappedLine,
     projection: &LineProjection,
+    disp_len: usize,
     line_height: Pixels,
     padding_top: Pixels,
 ) -> Vec<LineVisualRow> {
     let layout = &wrapped.unwrapped_layout;
     let boundaries = wrapped.wrap_boundaries();
     let row_count = boundaries.len() + 1;
-    let disp_len = if projection.is_identity {
-        projection.doc_len
-    } else {
-        projection.display_text.len()
-    };
 
     let mut boundary_pts: Vec<(usize, Pixels)> = Vec::with_capacity(boundaries.len());
     for b in boundaries {
@@ -834,14 +622,17 @@ pub fn build_text_runs(
             clamped_marks.push((a, b, idx));
         }
     }
-    if let Some(ime) = &ime_local_range {
+    let snapped_ime = ime_local_range.and_then(|ime| {
         let a = snap_to_char_boundary(line_text, ime.start.min(len));
         let b = snap_to_char_boundary(line_text, ime.end.min(len));
         if a < b {
             cuts.push(a);
             cuts.push(b);
+            Some(a..b)
+        } else {
+            None
         }
-    }
+    });
 
     cuts.sort_unstable();
     cuts.dedup();
@@ -903,7 +694,7 @@ pub fn build_text_runs(
             }
         }
 
-        if let Some(ime) = &ime_local_range
+        if let Some(ime) = &snapped_ime
             && ime.start <= a
             && ime.end >= b
         {
@@ -968,19 +759,30 @@ pub fn shape_uniform_line_projected(
     wrap_width: Option<Pixels>,
     window: &mut Window,
 ) -> LaidOutLine {
-    let font_size = line_style.font_size.unwrap_or(theme.font_size);
-    let line_height = line_style.line_height.unwrap_or_else(|| {
-        if let Some(fs) = line_style.font_size {
-            px((f32::from(fs) * 1.45).round())
-        } else {
-            theme.line_height
-        }
-    });
+    let font_size = sanitize_positive_px(line_style.font_size.unwrap_or(theme.font_size), 14.0);
+    let line_height = sanitize_positive_px(
+        line_style.line_height.unwrap_or_else(|| {
+            if let Some(fs) = line_style.font_size {
+                px((f32::from(sanitize_positive_px(fs, 14.0)) * 1.45).round())
+            } else {
+                theme.line_height
+            }
+        }),
+        20.0,
+    );
+    let padding_top = sanitize_non_neg_px(line_style.padding_top);
+    let padding_bottom = sanitize_non_neg_px(line_style.padding_bottom);
 
-    let effective_text: &str = if projection.is_identity {
+    let full_effective: &str = if projection.is_identity {
         line_text
     } else {
         &projection.display_text
+    };
+    let effective_text: &str = if full_effective.len() > MAX_SHAPED_LINE_BYTES {
+        let cap = snap_to_char_boundary(full_effective, MAX_SHAPED_LINE_BYTES);
+        &full_effective[..cap]
+    } else {
+        full_effective
     };
     let projected_marks = projection.project_marks(marks);
     let projected_ime = ime_local_range.map(|r| projection.project_range(r));
@@ -1001,17 +803,17 @@ pub fn shape_uniform_line_projected(
         .and_then(|mut lines| lines.drain(..).next())
         .unwrap_or_default();
 
-    let rows =
-        build_uniform_visual_rows(&wrapped, &projection, line_height, line_style.padding_top);
     let display_len = effective_text.len();
+    let rows =
+        build_uniform_visual_rows(&wrapped, &projection, display_len, line_height, padding_top);
 
     LaidOutLine::Uniform {
         wrapped: Arc::new(wrapped),
         projection,
         rows,
         line_height,
-        padding_top: line_style.padding_top,
-        padding_bottom: line_style.padding_bottom,
+        padding_top,
+        padding_bottom,
         text_len: line_text.len(),
         display_len,
     }
@@ -1047,14 +849,20 @@ pub fn shape_rich_line(
     window: &mut Window,
     mut cx: Option<&mut App>,
 ) -> (LaidOutLine, Vec<PreparedInlineWidget>) {
-    let base_font_size = line_style.font_size.unwrap_or(theme.font_size);
-    let base_line_height = line_style.line_height.unwrap_or_else(|| {
-        if let Some(fs) = line_style.font_size {
-            px((f32::from(fs) * 1.45).round())
-        } else {
-            theme.line_height
-        }
-    });
+    let base_font_size =
+        sanitize_positive_px(line_style.font_size.unwrap_or(theme.font_size), 14.0);
+    let base_line_height = sanitize_positive_px(
+        line_style.line_height.unwrap_or_else(|| {
+            if let Some(fs) = line_style.font_size {
+                px((f32::from(sanitize_positive_px(fs, 14.0)) * 1.45).round())
+            } else {
+                theme.line_height
+            }
+        }),
+        20.0,
+    );
+    let padding_top = sanitize_non_neg_px(line_style.padding_top);
+    let padding_bottom = sanitize_non_neg_px(line_style.padding_bottom);
     let base_family = line_style
         .font_family
         .clone()
@@ -1080,6 +888,7 @@ pub fn shape_rich_line(
     }
 
     let mut atoms: Vec<Atom> = Vec::new();
+    let mut shaped_bytes = 0usize;
 
     for piece in &projection.pieces {
         match piece {
@@ -1096,15 +905,20 @@ pub fn shape_rich_line(
                         window,
                         app_cx,
                     );
+                    let w = sanitize_positive_px(measured.width, 1.0);
+                    let h = sanitize_positive_px(measured.height, f32::from(base_line_height));
                     atoms.push(Atom::Widget {
                         local_doc_range: local_doc_range.clone(),
-                        width: measured.width.max(px(1.0)),
-                        widget_height: measured.height.max(px(1.0)),
-                        row_height: measured.height.max(base_line_height),
+                        width: w,
+                        widget_height: h,
+                        row_height: h.max(base_line_height),
                         element: Some(elem),
                     });
                 } else {
-                    let est_h = widget.estimated_height().unwrap_or(base_line_height);
+                    let est_h = sanitize_positive_px(
+                        widget.estimated_height().unwrap_or(base_line_height),
+                        f32::from(base_line_height),
+                    );
                     atoms.push(Atom::Widget {
                         local_doc_range: local_doc_range.clone(),
                         width: base_line_height,
@@ -1117,44 +931,77 @@ pub fn shape_rich_line(
             LinePiece::Text {
                 local_doc_range, ..
             } => {
-                if local_doc_range.is_empty() {
+                if local_doc_range.is_empty() || shaped_bytes >= MAX_SHAPED_LINE_BYTES {
                     continue;
                 }
+                let piece_start = snap_to_char_boundary(line_text, local_doc_range.start);
+                let budget_end = local_doc_range
+                    .start
+                    .saturating_add(MAX_SHAPED_LINE_BYTES - shaped_bytes)
+                    .min(local_doc_range.end);
+                let piece_end = snap_to_char_boundary(line_text, budget_end);
+                if piece_start >= piece_end {
+                    continue;
+                }
+                shaped_bytes += piece_end - piece_start;
+
                 // Split on mark/IME boundaries AND wrap opportunities (after ASCII spaces / CJK).
-                let mut cuts = vec![local_doc_range.start, local_doc_range.end];
-                for (mr, _) in marks {
-                    let a = snap_to_char_boundary(line_text, mr.start)
-                        .clamp(local_doc_range.start, local_doc_range.end);
-                    let b = snap_to_char_boundary(line_text, mr.end)
-                        .clamp(local_doc_range.start, local_doc_range.end);
-                    cuts.push(a);
-                    cuts.push(b);
+                let mut cuts = vec![piece_start, piece_end];
+                let mut clamped_marks: Vec<(usize, usize, usize)> = Vec::new();
+                for (idx, (mr, _)) in marks.iter().enumerate() {
+                    let a =
+                        snap_to_char_boundary(line_text, mr.start).clamp(piece_start, piece_end);
+                    let b = snap_to_char_boundary(line_text, mr.end).clamp(piece_start, piece_end);
+                    if a < b {
+                        cuts.push(a);
+                        cuts.push(b);
+                        clamped_marks.push((a, b, idx));
+                    }
                 }
-                if let Some(ime) = &ime_local_range {
-                    let a = snap_to_char_boundary(line_text, ime.start)
-                        .clamp(local_doc_range.start, local_doc_range.end);
-                    let b = snap_to_char_boundary(line_text, ime.end)
-                        .clamp(local_doc_range.start, local_doc_range.end);
-                    cuts.push(a);
-                    cuts.push(b);
-                }
+                let snapped_ime = ime_local_range.as_ref().and_then(|ime| {
+                    let a =
+                        snap_to_char_boundary(line_text, ime.start).clamp(piece_start, piece_end);
+                    let b = snap_to_char_boundary(line_text, ime.end).clamp(piece_start, piece_end);
+                    if a < b {
+                        cuts.push(a);
+                        cuts.push(b);
+                        Some(a..b)
+                    } else {
+                        None
+                    }
+                });
                 // Add word-wrap split points right after spaces (when wrapping is enabled).
                 if wrap_width.is_some() {
-                    let slice = &line_text[local_doc_range.clone()];
+                    let slice = &line_text[piece_start..piece_end];
                     for (rel, ch) in slice.char_indices() {
                         if ch == ' ' || ch == '\t' || is_cjk(ch) {
-                            cuts.push(local_doc_range.start + rel + ch.len_utf8());
+                            cuts.push(piece_start + rel + ch.len_utf8());
                         }
                     }
                 }
                 cuts.sort_unstable();
                 cuts.dedup();
+                clamped_marks.sort_unstable_by_key(|&(a, _, idx)| (a, idx));
+
+                // Sweep-line O(cuts + marks log marks) instead of O(cuts * marks).
+                let mut active: Vec<(usize, usize)> = Vec::new();
+                let mut next_mark = 0usize;
 
                 for win in cuts.windows(2) {
                     let (a, b) = (win[0], win[1]);
                     if a >= b {
                         continue;
                     }
+                    active.retain(|&(_, end)| end > a);
+                    while next_mark < clamped_marks.len() && clamped_marks[next_mark].0 <= a {
+                        let (_, end, orig_idx) = clamped_marks[next_mark];
+                        next_mark += 1;
+                        if end > a {
+                            let ins_at = active.partition_point(|&(oi, _)| oi < orig_idx);
+                            active.insert(ins_at, (orig_idx, end));
+                        }
+                    }
+
                     let mut font = Font {
                         family: base_family.clone(),
                         features: FontFeatures::default(),
@@ -1168,35 +1015,34 @@ pub fn shape_rich_line(
                     let mut strikethrough = None;
                     let mut chunk_font_size = base_font_size;
 
-                    for (mr, ms) in marks {
-                        if mr.start <= a && mr.end >= b {
-                            if let Some(c) = ms.color {
-                                color = c;
-                            }
-                            if let Some(bg) = ms.background_color {
-                                background_color = Some(bg);
-                            }
-                            if let Some(w) = ms.font_weight {
-                                font.weight = w;
-                            }
-                            if let Some(st) = ms.font_style {
-                                font.style = st;
-                            }
-                            if let Some(fam) = &ms.font_family {
-                                font.family = fam.clone();
-                            }
-                            if let Some(fs) = ms.font_size {
-                                chunk_font_size = fs;
-                            }
-                            if let Some(u) = ms.underline {
-                                underline = Some(u);
-                            }
-                            if let Some(s) = ms.strikethrough {
-                                strikethrough = Some(s);
-                            }
+                    for &(orig_idx, _) in &active {
+                        let ms = marks[orig_idx].1;
+                        if let Some(c) = ms.color {
+                            color = c;
+                        }
+                        if let Some(bg) = ms.background_color {
+                            background_color = Some(bg);
+                        }
+                        if let Some(w) = ms.font_weight {
+                            font.weight = w;
+                        }
+                        if let Some(st) = ms.font_style {
+                            font.style = st;
+                        }
+                        if let Some(fam) = &ms.font_family {
+                            font.family = fam.clone();
+                        }
+                        if let Some(fs) = ms.font_size {
+                            chunk_font_size = sanitize_positive_px(fs, f32::from(base_font_size));
+                        }
+                        if let Some(u) = ms.underline {
+                            underline = Some(u);
+                        }
+                        if let Some(s) = ms.strikethrough {
+                            strikethrough = Some(s);
                         }
                     }
-                    if let Some(ime) = &ime_local_range
+                    if let Some(ime) = &snapped_ime
                         && ime.start <= a
                         && ime.end >= b
                     {
@@ -1226,7 +1072,7 @@ pub fn shape_rich_line(
                         &[run],
                         None,
                     );
-                    let width = shaped.width;
+                    let width = sanitize_non_neg_px(shaped.width);
                     atoms.push(Atom::Text {
                         local_doc_range: a..b,
                         shaped: Arc::new(shaped),
@@ -1355,7 +1201,7 @@ pub fn shape_rich_line(
     let mut rows = Vec::with_capacity(row_count);
     let mut rich_rows = Vec::with_capacity(row_count);
     let mut prepared_widgets = Vec::new();
-    let mut y_cursor = line_style.padding_top;
+    let mut y_cursor = padding_top;
 
     for (sub_row, prow) in packed.into_iter().enumerate() {
         let is_last = sub_row + 1 == row_count;
@@ -1407,8 +1253,8 @@ pub fn shape_rich_line(
     let laid = LaidOutLine::Rich {
         rows,
         rich_rows,
-        padding_top: line_style.padding_top,
-        padding_bottom: line_style.padding_bottom,
+        padding_top,
+        padding_bottom,
         text_len: line_text.len(),
     };
     (laid, prepared_widgets)
@@ -1513,6 +1359,8 @@ pub struct LayoutSnapshot {
     pub content_width: Pixels,
     pub viewport_height: Pixels,
     pub scroll_y: Pixels,
+    /// Full-precision vertical scroll offset in `f64` pixels (exact beyond 10M+ lines).
+    pub scroll_y_f64: f64,
     pub wrap_width: Option<Pixels>,
     pub visible_lines: Vec<VisibleLine>,
     pub visual_rows: Vec<VisualRow>,
@@ -1565,12 +1413,21 @@ impl LayoutSnapshot {
             content_width,
             viewport_height,
             scroll_y,
+            scroll_y_f64: f64::from(f32::from(scroll_y)),
             wrap_width,
             visible_lines,
             visual_rows,
             interactive_regions: Vec::new(),
             gutter_hits: Vec::new(),
         }
+    }
+
+    /// Sets the exact `f64` vertical scroll offset on this snapshot.
+    #[inline]
+    pub fn with_scroll_y_f64(mut self, scroll_y_f64: f64) -> Self {
+        self.scroll_y_f64 = scroll_y_f64;
+        self.scroll_y = px(scroll_y_f64 as f32);
+        self
     }
 
     /// Returns `true` if `window_point` falls inside a block widget or floating tooltip.
@@ -1603,11 +1460,15 @@ impl LayoutSnapshot {
     ) -> Option<usize> {
         let line_idx = doc.line_of_byte(doc_offset);
         let vl = self.visible_line(line_idx)?;
+        if vl.visual_row_range.is_empty() {
+            return None;
+        }
         let local_byte = doc_offset
             .saturating_sub(vl.line_info.from)
             .min(vl.line_info.len_bytes());
         let sub_row = vl.laid_out.sub_row_for_local_offset(local_byte, affinity);
-        Some(vl.visual_row_range.start + sub_row)
+        let idx = vl.visual_row_range.start + sub_row;
+        (idx < self.visual_rows.len()).then_some(idx)
     }
 
     pub fn content_x_for_cursor(
@@ -1617,8 +1478,8 @@ impl LayoutSnapshot {
         doc: &Text,
     ) -> Option<Pixels> {
         let vr_idx = self.visual_row_for_cursor(doc_offset, affinity, doc)?;
-        let vr = &self.visual_rows[vr_idx];
-        let vl = &self.visible_lines[vr.visible_line_index];
+        let vr = self.visual_rows.get(vr_idx)?;
+        let vl = self.visible_lines.get(vr.visible_line_index)?;
         let local_byte = doc_offset
             .saturating_sub(vl.line_info.from)
             .min(vl.line_info.len_bytes());
@@ -1634,8 +1495,12 @@ impl LayoutSnapshot {
         content_x: Pixels,
         doc: &Text,
     ) -> (usize, Affinity) {
-        let vr = &self.visual_rows[vr_idx];
-        let vl = &self.visible_lines[vr.visible_line_index];
+        let Some(vr) = self.visual_rows.get(vr_idx) else {
+            return (0, Affinity::Downstream);
+        };
+        let Some(vl) = self.visible_lines.get(vr.visible_line_index) else {
+            return (0, Affinity::Downstream);
+        };
         let (local_byte, affinity) =
             vl.laid_out
                 .local_offset_for_x_in_row(vr.sub_row, content_x, doc, vl.line_info.from);
@@ -1657,20 +1522,15 @@ impl LayoutSnapshot {
         let vl_idx = if window_point.y < self.visible_lines[0].origin.y {
             0
         } else {
-            let mut found = self.visible_lines.len() - 1;
-            for (i, vl) in self.visible_lines.iter().enumerate() {
-                if window_point.y < vl.origin.y + vl.laid_out.height() {
-                    found = i;
-                    break;
-                }
-            }
-            found
+            self.visible_lines
+                .partition_point(|vl| vl.origin.y + vl.laid_out.height() <= window_point.y)
+                .min(self.visible_lines.len() - 1)
         };
 
         let vl = &self.visible_lines[vl_idx];
         let local_y = window_point.y - vl.origin.y;
         let sub_row = vl.laid_out.sub_row_for_local_y(local_y);
-        let vr_idx = vl.visual_row_range.start + sub_row;
+        let vr_idx = (vl.visual_row_range.start + sub_row).min(self.visual_rows.len() - 1);
         let content_x = window_point.x - vl.origin.x;
         let (doc_offset, affinity) = self.offset_for_x_in_visual_row(vr_idx, content_x, doc);
 
@@ -1693,16 +1553,32 @@ impl LayoutSnapshot {
     pub fn selection_rects_for_range(&self, doc_range: Range<usize>) -> Vec<Bounds<Pixels>> {
         let sel_from = doc_range.start;
         let sel_to = doc_range.end;
-        if sel_from >= sel_to {
+        if sel_from >= sel_to || self.visual_rows.is_empty() || self.visible_lines.is_empty() {
+            return Vec::new();
+        }
+        let first_doc = self.visible_lines.first().unwrap().line_info.from;
+        let last_doc = self.visible_lines.last().unwrap().line_info.to_with_newline;
+        if sel_to <= first_doc || sel_from >= last_doc {
             return Vec::new();
         }
 
         let newline_extra = px(7.0);
         let mut rects = Vec::new();
 
-        for vr in &self.visual_rows {
+        // Binary-search to the first visual row whose logical line ends after `sel_from`.
+        let start_vr = self.visual_rows.partition_point(|vr| {
+            self.visible_lines[vr.visible_line_index]
+                .line_info
+                .to_with_newline
+                <= sel_from
+        });
+
+        for vr in &self.visual_rows[start_vr..] {
             let vl = &self.visible_lines[vr.visible_line_index];
             let line = vl.line_info;
+            if line.from >= sel_to {
+                break;
+            }
 
             let text_start = sel_from.max(vr.doc_range.start);
             let text_end = sel_to.min(vr.doc_range.end);
@@ -1758,8 +1634,8 @@ impl LayoutSnapshot {
         caret_width: Pixels,
     ) -> Option<Bounds<Pixels>> {
         let vr_idx = self.visual_row_for_cursor(doc_offset, affinity, doc)?;
-        let vr = &self.visual_rows[vr_idx];
-        let vl = &self.visible_lines[vr.visible_line_index];
+        let vr = self.visual_rows.get(vr_idx)?;
+        let vl = self.visible_lines.get(vr.visible_line_index)?;
         let local_byte = doc_offset
             .saturating_sub(vl.line_info.from)
             .min(vl.line_info.len_bytes());
@@ -1779,6 +1655,7 @@ impl LayoutSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use damirror_state::ChangeSet;
 
     #[test]
     fn height_map_updates_and_queries_accurately() {

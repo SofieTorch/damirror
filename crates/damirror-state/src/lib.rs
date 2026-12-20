@@ -18,7 +18,9 @@ pub use builtin::{
     AtomicRanges, FilterResult, ReadOnly, TabSize, TransactionExtender, TransactionFilter,
     read_only, tab_size, transaction_extender, transaction_filter,
 };
-pub use change::{Assoc, ChangeDesc, ChangeError, ChangeOp, ChangeSet, ChangeSpec, MapMode};
+pub use change::{
+    Assoc, ChangeDesc, ChangeDescTable, ChangeError, ChangeOp, ChangeSet, ChangeSpec, MapMode,
+};
 pub use extension::{Compartment, Extension, IntoExtension, ReconfigureAll};
 pub use facet::{Facet, Precedence, facet_from_field, facet_from_field_many, facet_of};
 pub use field::{DynamicFieldExt, StateField, StateFieldExt, StateFieldKey};

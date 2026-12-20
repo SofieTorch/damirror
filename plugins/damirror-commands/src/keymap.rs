@@ -28,8 +28,12 @@ pub fn default_keymap() -> Extension {
             let text = editing::selected_text(view.state());
             if !text.is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                let spec = editing::delete_backward_spec(view.state());
-                let _ = view.dispatch(spec, cx);
+                if let Some(spec) = editing::delete_selections_spec(
+                    view.state(),
+                    UserEvent::new_static("delete.cut"),
+                ) {
+                    let _ = view.dispatch(spec, cx);
+                }
             }
             true
         }),

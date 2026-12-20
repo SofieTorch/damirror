@@ -124,18 +124,36 @@ pub struct CompletionContext<'a> {
     pub explicit: bool,
 }
 
+/// Maximum bytes read before the cursor in [`CompletionContext::line_before`] (protects
+/// against multi-MB single-line minified files).
+const MAX_LINE_BEFORE_BYTES: usize = 4_096;
+
+/// Maximum bytes scanned backwards in [`CompletionContext::match_before`].
+const MAX_MATCH_BEFORE_BYTES: usize = 512;
+
 impl<'a> CompletionContext<'a> {
-    /// Returns the text on the current line strictly before `self.pos`.
+    /// Returns the text on the current line strictly before `self.pos` (capped to the last
+    /// 4 KB on huge single-line files so typing never copies megabytes).
     pub fn line_before(&self) -> String {
-        let line = self.doc.line_info_at(self.pos);
-        self.doc.slice_str(line.from..self.pos).into_owned()
+        let len = self.doc.len_bytes();
+        let pos = self.doc.floor_char_boundary(self.pos.min(len));
+        let line = self.doc.line_info_at(pos);
+        let start = self
+            .doc
+            .floor_char_boundary(pos.saturating_sub(MAX_LINE_BEFORE_BYTES).max(line.from));
+        self.doc.slice_str(start..pos).into_owned()
     }
 
     /// Scans backwards from `self.pos` within the current line while `pred(ch)` holds,
-    /// returning the matched document byte range if non-empty.
+    /// returning the matched document byte range if non-empty (bounded to 512 bytes).
     pub fn match_before(&self, pred: impl Fn(char) -> bool) -> Option<Range<usize>> {
-        let line = self.doc.line_info_at(self.pos);
-        let prefix = self.doc.slice_str(line.from..self.pos);
+        let len = self.doc.len_bytes();
+        let pos = self.doc.floor_char_boundary(self.pos.min(len));
+        let line = self.doc.line_info_at(pos);
+        let scan_from = self
+            .doc
+            .floor_char_boundary(pos.saturating_sub(MAX_MATCH_BEFORE_BYTES).max(line.from));
+        let prefix = self.doc.slice_str(scan_from..pos);
         let mut start = prefix.len();
         for (idx, ch) in prefix.char_indices().rev() {
             if pred(ch) {
@@ -145,7 +163,7 @@ impl<'a> CompletionContext<'a> {
             }
         }
         if start < prefix.len() {
-            Some((line.from + start)..self.pos)
+            Some((scan_from + start)..pos)
         } else {
             None
         }
@@ -223,7 +241,7 @@ pub struct CompletionState {
     pub active: Option<ActiveCompletion>,
     /// Unfiltered option pool retained for pushed/async completions (`SetCompletions`)
     /// so typing and backspacing re-filter cleanly without permanently dropping items.
-    pushed_options: Option<Vec<CompletionOption>>,
+    pushed_options: Option<Arc<Vec<CompletionOption>>>,
 }
 
 /// Effect pushing external / asynchronous completion results (e.g. from an LSP server
@@ -258,82 +276,123 @@ impl StateField for CompletionField {
         CompletionState::default()
     }
 
-    fn update(&self, mut value: CompletionState, tr: &Transaction) -> CompletionState {
-        if tr.effects_of::<CloseCompletion>().next().is_some() {
-            value.active = None;
-            value.pushed_options = None;
-            return value;
-        }
+    fn update(&self, value: CompletionState, tr: &Transaction) -> CompletionState {
+        self.update_ref(&value, tr).unwrap_or(value)
+    }
 
-        if let Some(SetCompletionSelection(idx)) = tr.effects_of::<SetCompletionSelection>().next()
+    fn update_ref(&self, value: &CompletionState, tr: &Transaction) -> Option<CompletionState> {
+        let close_eff = tr.effects_of::<CloseCompletion>().next().is_some();
+        let set_sel_eff = tr.effects_of::<SetCompletionSelection>().next();
+        let move_sel_eff = tr.effects_of::<MoveCompletionSelection>().next();
+        let set_comp_eff = tr.effects_of::<SetCompletions>().next();
+        let explicit = tr.effects_of::<StartCompletion>().next().is_some();
+        let user_edited = tr.doc_changed()
+            && ((tr.is_user_event("input") && !tr.is_user_event("input.paste"))
+                || tr.is_user_event("delete"));
+
+        let has_any_effect = close_eff
+            || set_sel_eff.is_some()
+            || move_sel_eff.is_some()
+            || set_comp_eff.is_some()
+            || explicit;
+
+        // Zero-copy fast path: when menu is closed and no completion trigger fired, skip cloning
+        // and preserve `Arc::ptr_eq` (so `damirror-state` skips re-evaluating `TooltipFacet`!).
+        if value.active.is_none()
+            && value.pushed_options.is_none()
+            && !has_any_effect
+            && !user_edited
         {
-            if let Some(ac) = &mut value.active
-                && !ac.options.is_empty()
-            {
-                ac.selected = (*idx).min(ac.options.len() - 1);
-            }
-            return value;
+            return None;
         }
 
-        if let Some(MoveCompletionSelection(delta)) =
-            tr.effects_of::<MoveCompletionSelection>().next()
-        {
-            if let Some(ac) = &mut value.active
-                && !ac.options.is_empty()
-            {
-                let len = ac.options.len() as isize;
-                ac.selected = ((ac.selected as isize + *delta).rem_euclid(len)) as usize;
+        if close_eff {
+            if value.active.is_none() && value.pushed_options.is_none() {
+                return None;
             }
-            return value;
+            return Some(CompletionState::default());
         }
 
-        if let Some(SetCompletions(res)) = tr.effects_of::<SetCompletions>().next() {
+        if let Some(SetCompletionSelection(idx)) = set_sel_eff {
+            let ac = value.active.as_ref()?;
+            if ac.options.is_empty() {
+                return None;
+            }
+            let next_sel = (*idx).min(ac.options.len() - 1);
+            if next_sel == ac.selected {
+                return None;
+            }
+            let mut next = value.clone();
+            if let Some(next_ac) = &mut next.active {
+                next_ac.selected = next_sel;
+            }
+            return Some(next);
+        }
+
+        if let Some(MoveCompletionSelection(delta)) = move_sel_eff {
+            let ac = value.active.as_ref()?;
+            if ac.options.is_empty() {
+                return None;
+            }
+            let len = ac.options.len() as i128;
+            let next_sel = ((ac.selected as i128 + *delta as i128).rem_euclid(len)) as usize;
+            if next_sel == ac.selected {
+                return None;
+            }
+            let mut next = value.clone();
+            if let Some(next_ac) = &mut next.active {
+                next_ac.selected = next_sel;
+            }
+            return Some(next);
+        }
+
+        if let Some(SetCompletions(res)) = set_comp_eff {
             let doc = tr.new_doc();
             let len = doc.len_bytes();
             let from = doc.floor_char_boundary(res.from.min(len));
             let to = doc.floor_char_boundary(res.to.min(len)).max(from);
             if res.options.is_empty() {
-                value.active = None;
-                value.pushed_options = None;
-            } else {
-                let mut options = res.options.clone();
-                options.sort_by(|a, b| b.boost.cmp(&a.boost).then_with(|| a.label.cmp(&b.label)));
-                let prev_label = value
-                    .active
-                    .as_ref()
-                    .and_then(|ac| ac.options.get(ac.selected))
-                    .map(|o| o.label.as_str());
-                let selected = prev_label
-                    .and_then(|lbl| options.iter().position(|o| o.label == lbl))
-                    .unwrap_or(0);
-                value.pushed_options = Some(options.clone());
-                value.active = Some(ActiveCompletion {
+                return Some(CompletionState::default());
+            }
+            let mut options = res.options.clone();
+            options.sort_by(|a, b| b.boost.cmp(&a.boost).then_with(|| a.label.cmp(&b.label)));
+            let prev_label = value
+                .active
+                .as_ref()
+                .and_then(|ac| ac.options.get(ac.selected))
+                .map(|o| o.label.as_str());
+            let selected = prev_label
+                .and_then(|lbl| options.iter().position(|o| o.label == lbl))
+                .unwrap_or(0);
+            let pushed_pool = Arc::new(options.clone());
+            return Some(CompletionState {
+                pushed_options: Some(pushed_pool),
+                active: Some(ActiveCompletion {
                     from,
                     to,
                     options,
                     selected,
                     explicit: true,
-                });
-            }
-            return value;
+                }),
+            });
         }
-
-        let explicit = tr.effects_of::<StartCompletion>().next().is_some();
-        let user_edited =
-            tr.doc_changed() && (tr.is_user_event("input") || tr.is_user_event("delete"));
 
         if explicit || user_edited {
             let sel = tr.new_selection().main();
             if !sel.is_empty() {
-                value.active = None;
-                value.pushed_options = None;
-                return value;
+                return if value.active.is_some() || value.pushed_options.is_some() {
+                    Some(CompletionState::default())
+                } else {
+                    None
+                };
             }
+            let doc = tr.new_doc();
+            let doc_len = doc.len_bytes();
             let pos = sel.head;
             let start_state = tr.start_state();
             let sources = tr.facet::<CompletionSourceFacet>();
             let ctx = CompletionContext {
-                doc: tr.new_doc(),
+                doc,
                 state: start_state,
                 pos,
                 explicit,
@@ -348,9 +407,11 @@ impl StateField for CompletionField {
                 if let Some(res) = src.complete(&ctx)
                     && !res.options.is_empty()
                 {
-                    if !found_any || res.from < best_from {
-                        best_from = res.from;
-                        best_to = res.to;
+                    let safe_from = doc.floor_char_boundary(res.from.min(doc_len));
+                    let safe_to = doc.floor_char_boundary(res.to.min(doc_len)).max(safe_from);
+                    if !found_any || safe_from < best_from {
+                        best_from = safe_from;
+                        best_to = safe_to;
                         found_any = true;
                     }
                     merged.extend(res.options);
@@ -367,25 +428,26 @@ impl StateField for CompletionField {
                 let selected = prev_label
                     .and_then(|lbl| merged.iter().position(|o| o.label == lbl))
                     .unwrap_or(0);
-                value.pushed_options = None;
-                value.active = Some(ActiveCompletion {
-                    from: best_from,
-                    to: best_to,
-                    options: merged,
-                    selected,
-                    explicit,
+                return Some(CompletionState {
+                    pushed_options: None,
+                    active: Some(ActiveCompletion {
+                        from: best_from,
+                        to: best_to,
+                        options: merged,
+                        selected,
+                        explicit,
+                    }),
                 });
-            } else if user_edited
-                && let Some(prev) = value.active.take()
-                && let Some(all_pushed) = value.pushed_options.take()
+            }
+
+            if user_edited
+                && let Some(prev) = value.active.as_ref()
+                && let Some(all_pushed) = value.pushed_options.as_ref()
             {
                 // Keep pushed async/LSP completions open and client-filtered while the
                 // user continues typing or backspacing within the completion prefix until
                 // the next `SetCompletions` response arrives.
-                let doc = tr.new_doc();
                 let desc = tr.changes().desc();
-                // Use `Assoc::Before` so inserting text right at an empty-prefix anchor
-                // (`foo.|` -> `foo.p|`) keeps `new_from` pinned before the typed prefix.
                 let new_from = doc.floor_char_boundary(desc.map_pos(prev.from, Assoc::Before));
                 if pos >= new_from && doc.line_of_byte(pos) == doc.line_of_byte(new_from) {
                     let query = doc.slice_str(new_from..pos).to_lowercase();
@@ -399,30 +461,35 @@ impl StateField for CompletionField {
                         let selected = prev_label
                             .and_then(|lbl| filtered.iter().position(|o| o.label == lbl))
                             .unwrap_or(0);
-                        value.pushed_options = Some(all_pushed);
-                        value.active = Some(ActiveCompletion {
-                            from: new_from,
-                            to: pos,
-                            options: filtered,
-                            selected,
-                            explicit: prev.explicit,
+                        return Some(CompletionState {
+                            pushed_options: Some(Arc::clone(all_pushed)),
+                            active: Some(ActiveCompletion {
+                                from: new_from,
+                                to: pos,
+                                options: filtered,
+                                selected,
+                                explicit: prev.explicit,
+                            }),
                         });
                     }
                 }
-            } else {
-                value.active = None;
-                value.pushed_options = None;
             }
-            return value;
+
+            return if value.active.is_some() || value.pushed_options.is_some() {
+                Some(CompletionState::default())
+            } else {
+                None
+            };
         }
 
         // If cursor moved away or doc changed non-interactively (e.g. undo/redo), close cleanly.
-        if tr.doc_changed() || tr.selection_changed() {
-            value.active = None;
-            value.pushed_options = None;
+        if (tr.doc_changed() || tr.selection_changed())
+            && (value.active.is_some() || value.pushed_options.is_some())
+        {
+            return Some(CompletionState::default());
         }
 
-        value
+        None
     }
 }
 
@@ -439,15 +506,20 @@ pub fn accept_completion_spec(
     let idx = index.unwrap_or(ac.selected);
     let opt = ac.options.get(idx)?;
 
+    let doc = state.doc();
+    let doc_len = doc.len_bytes();
+    let from = doc.floor_char_boundary(ac.from.min(doc_len));
+    let to = doc.floor_char_boundary(ac.to.min(doc_len)).max(from);
+
     let cursor_offset = opt
         .cursor_offset
         .map(|o| opt.apply.floor_char_boundary(o.min(opt.apply.len())))
         .unwrap_or(opt.apply.len());
-    let new_cursor = ac.from + cursor_offset;
+    let new_cursor = from + cursor_offset;
 
     Some(
         TransactionSpec::new()
-            .replace(ac.from..ac.to, opt.apply.clone())
+            .replace(from..to, opt.apply.clone())
             .cursor(new_cursor)
             .effect(CloseCompletion)
             .user_event(UserEvent::input_type())

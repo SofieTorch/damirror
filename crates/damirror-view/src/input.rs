@@ -24,6 +24,11 @@ impl EditorView {
     }
 }
 
+/// Maximum UTF-16 code units returned by [`EntityInputHandler::text_for_range`] so OS
+/// text services / Accessibility queries on multi-million-line documents never copy
+/// tens of megabytes on the UI thread.
+const MAX_TEXT_FOR_RANGE_UTF16: usize = 8_192;
+
 impl EntityInputHandler for EditorView {
     fn text_for_range(
         &mut self,
@@ -32,9 +37,38 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let byte_range = self.range_from_utf16(&range_utf16);
-        *actual_range = Some(self.range_to_utf16(&byte_range));
-        Some(self.state.doc().slice_str(byte_range).into_owned())
+        let doc = self.state.doc();
+        let total_u16 = doc.len_utf16();
+        if range_utf16.start >= range_utf16.end || range_utf16.start >= total_u16 {
+            *actual_range = None;
+            return None;
+        }
+        // Reject oversized queries (e.g. macOS AppKit / TSM requesting the entire text of a
+        // 2M-line / 268M-char selection) with `None` (`nil` NSAttributedString) instead of
+        // returning a truncated slice with `actual_range = None`, which breaks the
+        // `NSTextInputClient` contract and can make AppKit stall walking multi-hundred-MB ranges.
+        if range_utf16.end.saturating_sub(range_utf16.start) > MAX_TEXT_FOR_RANGE_UTF16 {
+            *actual_range = None;
+            return None;
+        }
+        let clamped_end = range_utf16.end.min(total_u16);
+        let byte_start = doc.utf16_to_byte(range_utf16.start);
+        let byte_end = doc.utf16_to_byte(clamped_end);
+        if byte_start >= byte_end {
+            *actual_range = None;
+            return None;
+        }
+        let resolved_u16 = doc.byte_to_utf16(byte_start)..doc.byte_to_utf16(byte_end);
+        // Guard against GPUI 0.3.0's macOS `attributed_substring_for_proposed_range`
+        // writing through a nullable `actualRange` pointer whenever `actual_range` differs
+        // from the proposed `range_utf16` (causes `EXC_BAD_ACCESS` during AppleSpell /
+        // Inline Predictive Text queries near EOF).
+        if resolved_u16 == range_utf16 {
+            *actual_range = Some(resolved_u16);
+        } else {
+            *actual_range = None;
+        }
+        Some(doc.slice_str(byte_start..byte_end).into_owned())
     }
 
     fn selected_text_range(
@@ -72,6 +106,18 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Ignore stray raw control characters or macOS Private Use Area function-key codes
+        // (`0xF700..=0xF8FF`, e.g. `NSDownArrowFunctionKey`) if AppKit ever forwards them via
+        // `insertText:`, so they can never wipe an active selection or corrupt the buffer.
+        if !new_text.is_empty()
+            && new_text.chars().all(|c| {
+                (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                    || ('\u{F700}'..='\u{F8FF}').contains(&c)
+            })
+        {
+            return;
+        }
+
         let had_marked = self.marked_range.take();
 
         // When typing directly with multiple cursors/selections (no explicit IME/UTF-16 range),

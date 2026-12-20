@@ -13,7 +13,7 @@ use gpui::{
     App, Context, CursorStyle, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderOnce, ScrollDelta,
-    ScrollEvent, StyleRefinement, Styled, Subscription, Window, div, point, px,
+    ScrollEvent, StyleRefinement, Styled, Subscription, Task, Window, div, px,
 };
 
 use crate::cursor::{self, TripleClickBehavior, TripleClickBehaviorFacet};
@@ -30,7 +30,7 @@ use crate::overlay::{
     TooltipSpec,
 };
 use crate::plugin::{ViewPlugin, ViewPluginSpec, Viewport};
-use crate::theme::{ScrollPastEndFacet, ThemeFacet};
+use crate::theme::{LineWrapping, ScrollPastEndFacet, ThemeFacet};
 use damirror_state::RangeSet;
 
 // ---------------------------------------------------------------------------
@@ -163,7 +163,7 @@ pub struct EditorView {
     pub(crate) state: EditorState,
     pub(crate) doc_version: u64,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) scroll_y: Pixels,
+    pub(crate) scroll_y: f64,
     pub(crate) height_map: HeightMap,
     pub(crate) layout_snapshot: Option<Arc<LayoutSnapshot>>,
     /// UTF-8 byte range of active IME composition (marked text), if any.
@@ -172,6 +172,7 @@ pub struct EditorView {
     pub(crate) is_focused: bool,
     pub(crate) caret_visible: bool,
     pub(crate) blink_epoch: u64,
+    _blink_task: Option<Task<()>>,
     pub(crate) pending_scroll_into_view: bool,
     pub(crate) hover_pos: Option<usize>,
     pub(crate) pushed_hover_tooltip: Option<TooltipSpec>,
@@ -202,6 +203,7 @@ impl EditorView {
         let on_blur = cx.on_blur(&focus_handle, window, |this, _window, cx| {
             this.is_focused = false;
             this.blink_epoch = this.blink_epoch.wrapping_add(1);
+            this._blink_task = None;
             this.caret_visible = false;
             this.drag_state = None;
             this.marked_range = None;
@@ -218,7 +220,7 @@ impl EditorView {
             state,
             doc_version: 0,
             focus_handle,
-            scroll_y: px(0.0),
+            scroll_y: 0.0,
             height_map,
             layout_snapshot: None,
             marked_range: None,
@@ -226,6 +228,7 @@ impl EditorView {
             is_focused: false,
             caret_visible: true,
             blink_epoch: 0,
+            _blink_task: None,
             pending_scroll_into_view: false,
             hover_pos: None,
             pushed_hover_tooltip: None,
@@ -264,9 +267,17 @@ impl EditorView {
 
     /// Collects view-scoped decorations from all active [`ViewPlugin`]s.
     pub fn plugin_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
+        self.plugin_decorations_in_viewport(self.viewport, is_focused)
+    }
+
+    pub(crate) fn plugin_decorations_in_viewport(
+        &self,
+        viewport: Viewport,
+        is_focused: bool,
+    ) -> Vec<RangeSet<Decoration>> {
         self.plugins
             .iter()
-            .filter_map(|(_, plugin)| plugin.decorations(&self.state, self.viewport, is_focused))
+            .filter_map(|(_, plugin)| plugin.decorations(&self.state, viewport, is_focused))
             .collect()
     }
 
@@ -293,8 +304,16 @@ impl EditorView {
     /// view-scoped [`ViewPlugin`] decorations so reverse-order merging lets higher-precedence
     /// state decorations override lower-precedence plugins (such as `highlight_active_line`).
     pub(crate) fn collect_all_decorations(&self, is_focused: bool) -> Vec<RangeSet<Decoration>> {
+        self.collect_all_decorations_in_viewport(self.viewport, is_focused)
+    }
+
+    pub(crate) fn collect_all_decorations_in_viewport(
+        &self,
+        viewport: Viewport,
+        is_focused: bool,
+    ) -> Vec<RangeSet<Decoration>> {
         let state_decorations = self.state.facet::<DecorationsFacet>();
-        let plugin_decorations = self.plugin_decorations(is_focused);
+        let plugin_decorations = self.plugin_decorations_in_viewport(viewport, is_focused);
         let mut all = Vec::with_capacity(state_decorations.len() + plugin_decorations.len());
         all.extend(state_decorations.iter().cloned());
         all.extend(plugin_decorations);
@@ -325,12 +344,20 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Updates the cached [`Viewport`] and notifies active [`ViewPlugin`]s if it changed.
-    pub(crate) fn update_viewport(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
+    /// Updates the cached [`Viewport`] and returns `true` if it changed.
+    pub(crate) fn set_viewport(&mut self, viewport: Viewport) -> bool {
         if self.viewport == viewport {
-            return;
+            return false;
         }
         self.viewport = viewport;
+        true
+    }
+
+    /// Notifies active [`ViewPlugin`]s that the viewport changed (called outside `prepaint`).
+    pub(crate) fn notify_viewport_plugins(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
+        if self.plugins.is_empty() {
+            return;
+        }
         let state = self.state.clone();
         let mut plugins = std::mem::take(&mut self.plugins);
         for (_, plugin) in &mut plugins {
@@ -446,7 +473,8 @@ impl EditorView {
         if self.hover_pos.take().is_some() {
             cx.emit(EditorEvent::Hover(None));
         }
-        self.scroll_y = px(0.0);
+        self.scroll_y = 0.0;
+        self.viewport = Viewport::default();
         let st = self.state.clone();
         let _ = self.reconcile_plugins(&st, cx);
         self.reset_blink(cx);
@@ -464,13 +492,33 @@ impl EditorView {
         let tr = start_state.update(spec)?;
         let next_state = tr.state().clone();
 
+        if tr.doc_changed() && self.hover_pos.take().is_some() {
+            cx.emit(EditorEvent::Hover(None));
+        }
+
         if tr.reconfigured() {
-            let theme = next_state.facet::<ThemeFacet>();
-            self.height_map
-                .reset(next_state.doc().len_lines(), theme.line_height);
+            let old_theme = start_state.facet::<ThemeFacet>();
+            let new_theme = next_state.facet::<ThemeFacet>();
+            let old_wrap = *start_state.facet::<LineWrapping>();
+            let new_wrap = *next_state.facet::<LineWrapping>();
+            let layout_changed = old_theme.line_height != new_theme.line_height
+                || old_theme.font_size != new_theme.font_size
+                || old_theme.font_family != new_theme.font_family
+                || old_theme.padding_x != new_theme.padding_x
+                || old_wrap != new_wrap;
+            if layout_changed {
+                self.height_map
+                    .reset(next_state.doc().len_lines(), new_theme.line_height);
+            } else if tr.doc_changed() {
+                self.height_map.apply_changes(
+                    start_state.doc(),
+                    next_state.doc(),
+                    tr.changes(),
+                    new_theme.line_height,
+                );
+            }
             self.doc_version = self.doc_version.wrapping_add(1);
         } else if tr.doc_changed() {
-            self.hover_pos = None;
             let theme = next_state.facet::<ThemeFacet>();
             self.height_map.apply_changes(
                 start_state.doc(),
@@ -554,6 +602,12 @@ impl EditorView {
     /// Returns the current vertical scroll offset in pixels.
     #[inline]
     pub fn scroll_y(&self) -> Pixels {
+        px(self.scroll_y as f32)
+    }
+
+    /// Returns the exact full-precision vertical scroll offset in `f64` pixels.
+    #[inline]
+    pub fn scroll_y_f64(&self) -> f64 {
         self.scroll_y
     }
 
@@ -561,76 +615,88 @@ impl EditorView {
     /// and returns the resulting scroll offset.
     pub fn scroll_y_for_viewport(&mut self, viewport_height: Pixels) -> Pixels {
         self.ensure_cursor_visible(viewport_height);
-        self.scroll_y
+        px(self.scroll_y as f32)
     }
 
-    pub(crate) fn extra_scroll_padding(&self, viewport_h: Pixels) -> Pixels {
+    pub(crate) fn extra_scroll_padding_f64(&self, viewport_h: f64) -> f64 {
         if *self.state.facet::<ScrollPastEndFacet>() {
             let theme = self.state.facet::<ThemeFacet>();
-            (viewport_h - theme.line_height - theme.padding_y * 2.0).max(px(0.0))
+            let lh = f64::from(f32::from(theme.line_height)).max(1.0);
+            let py = f64::from(f32::from(theme.padding_y)).max(0.0);
+            (viewport_h - lh - py * 2.0).max(0.0)
         } else {
-            px(0.0)
+            0.0
         }
     }
 
     /// Scrolls vertically by `delta_y` pixels (positive scrolls down), clamped to content bounds.
     pub fn scroll_by(&mut self, delta_y: Pixels, cx: &mut Context<Self>) {
+        self.scroll_by_f64(f64::from(f32::from(delta_y)), cx);
+    }
+
+    /// Scrolls vertically by `delta_y` (`f64` pixels, positive scrolls down) with full precision
+    /// even at 10,000,000+ lines.
+    pub fn scroll_by_f64(&mut self, delta_y: f64, cx: &mut Context<Self>) {
+        if !delta_y.is_finite() {
+            return;
+        }
         let viewport_h = self
             .layout_snapshot
             .as_ref()
-            .map(|s| s.viewport_height)
-            .unwrap_or(px(0.0));
+            .map(|s| f64::from(f32::from(s.viewport_height)))
+            .unwrap_or(0.0);
         let theme = self.state.facet::<ThemeFacet>();
-        let content_h = self.height_map.total_height()
-            + theme.padding_y * 2.0
-            + self.extra_scroll_padding(viewport_h);
-        let max_scroll = (content_h - viewport_h).max(px(0.0));
-        let next = (self.scroll_y + delta_y).clamp(px(0.0), max_scroll);
-        if (f32::from(next) - f32::from(self.scroll_y)).abs() > 0.01 {
+        let py = f64::from(f32::from(theme.padding_y)).max(0.0);
+        let content_h = self.height_map.total_height_f64()
+            + py * 2.0
+            + self.extra_scroll_padding_f64(viewport_h);
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        let next = (self.scroll_y + delta_y).clamp(0.0, max_scroll);
+        if (next - self.scroll_y).abs() > 0.01 {
             self.scroll_y = next;
             cx.notify();
         }
     }
 
-    /// Ensures the main cursor visual row is visible inside the viewport.
+    /// Ensures the main cursor visual row is visible inside the viewport (`f64` precision).
     pub(crate) fn ensure_cursor_visible(&mut self, viewport_height: Pixels) {
-        if viewport_height <= px(0.0) {
+        let vh = f64::from(f32::from(viewport_height));
+        if !vh.is_finite() || vh <= 0.0 {
             return;
         }
         let theme = self.state.facet::<ThemeFacet>();
+        let py = f64::from(f32::from(theme.padding_y)).max(0.0);
         let main = self.state.selection().main();
         let doc = self.state.doc();
 
         let (row_top_doc, row_h) = if let Some(snap) = &self.layout_snapshot
             && snap.doc_version == self.doc_version
             && let Some(vr_idx) = snap.visual_row_for_cursor(main.head, main.affinity, doc)
+            && let Some(vr) = snap.visual_rows.get(vr_idx)
         {
-            let vr = &snap.visual_rows[vr_idx];
-            // Convert screen Y back into document-relative Y.
-            let doc_y = vr.y_top - snap.content_origin.y + snap.scroll_y;
-            (doc_y, vr.height)
+            // Convert screen Y back into document-relative `f64` Y.
+            let doc_y = f64::from(f32::from(vr.y_top - snap.content_origin.y)) + snap.scroll_y_f64;
+            (doc_y, f64::from(f32::from(vr.height)).max(1.0))
         } else {
             let line_idx = doc.line_of_byte(main.head);
             (
-                self.height_map.y_of_line(line_idx),
-                self.height_map.line_height(line_idx),
+                self.height_map.y_of_line_f64(line_idx),
+                self.height_map.line_height_f64(line_idx),
             )
         };
 
         let row_bottom_doc = row_top_doc + row_h;
         let visible_top = self.scroll_y;
-        let visible_bottom = self.scroll_y + (viewport_height - theme.padding_y * 2.0).max(row_h);
+        let visible_bottom = self.scroll_y + (vh - py * 2.0).max(row_h);
 
         if row_top_doc < visible_top {
-            self.scroll_y = row_top_doc.max(px(0.0));
+            self.scroll_y = row_top_doc.max(0.0);
         } else if row_bottom_doc > visible_bottom {
-            let max_scroll = (self.height_map.total_height()
-                + theme.padding_y * 2.0
-                + self.extra_scroll_padding(viewport_height)
-                - viewport_height)
-                .max(px(0.0));
-            self.scroll_y = (row_bottom_doc - (viewport_height - theme.padding_y * 2.0))
-                .clamp(px(0.0), max_scroll);
+            let max_scroll =
+                (self.height_map.total_height_f64() + py * 2.0 + self.extra_scroll_padding_f64(vh)
+                    - vh)
+                    .max(0.0);
+            self.scroll_y = (row_bottom_doc - (vh - py * 2.0)).clamp(0.0, max_scroll);
         }
     }
 
@@ -638,11 +704,14 @@ impl EditorView {
         self.caret_visible = true;
         self.blink_epoch = self.blink_epoch.wrapping_add(1);
         if !self.is_focused {
+            self._blink_task = None;
             return;
         }
         let epoch = self.blink_epoch;
 
-        cx.spawn(async move |this, cx| {
+        // Storing the `Task` cancels any previous timer immediately on replacement/blur/drop,
+        // preventing timer accumulation during rapid typing.
+        self._blink_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(530))
@@ -661,8 +730,7 @@ impl EditorView {
                     break;
                 }
             }
-        })
-        .detach();
+        }));
     }
 
     // -----------------------------------------------------------------------
@@ -1022,13 +1090,20 @@ impl EditorView {
             for vr in &snapshot.visual_rows {
                 let row_bottom = vr.y_top + vr.height;
                 if row_bottom >= min_y && vr.y_top <= max_y {
-                    let mid_y = vr.y_top + vr.height * 0.5;
-                    let left_hit = snapshot.hit_test_point(point(min_x, mid_y), doc);
-                    let right_hit = snapshot.hit_test_point(point(max_x, mid_y), doc);
+                    let (left_off, _) = snapshot.offset_for_x_in_visual_row(
+                        vr.visual_index,
+                        min_x - vr.x_origin,
+                        doc,
+                    );
+                    let (right_off, _) = snapshot.offset_for_x_in_visual_row(
+                        vr.visual_index,
+                        max_x - vr.x_origin,
+                        doc,
+                    );
                     let range = if left_to_right {
-                        SelectionRange::range(left_hit.doc_offset, right_hit.doc_offset)
+                        SelectionRange::range(left_off, right_off)
                     } else {
-                        SelectionRange::range(right_hit.doc_offset, left_hit.doc_offset)
+                        SelectionRange::range(right_off, left_off)
                     };
                     ranges.push(range);
                 }
@@ -1164,23 +1239,34 @@ impl EditorView {
 
         // Dispatch strictly through `KeymapFacet` (ordered by Precedence + registration order),
         // supporting both single-stroke bindings (`"Mod-z"`) and multi-stroke chords (`"Ctrl-k Ctrl-s"`).
+        // Zero-allocation fast path when no chord prefix is buffered (99.9% of keystrokes).
         let bindings = self.state.facet::<KeymapFacet>();
-        let mut candidate = self.pending_chord.clone();
-        candidate.push(event.keystroke.clone());
+        let chord_buf: Vec<gpui::Keystroke>;
+        let candidate: &[gpui::Keystroke] = if self.pending_chord.is_empty() {
+            std::slice::from_ref(&event.keystroke)
+        } else {
+            chord_buf = self
+                .pending_chord
+                .iter()
+                .cloned()
+                .chain(std::iter::once(event.keystroke.clone()))
+                .collect();
+            &chord_buf
+        };
 
         // Walk bindings in strict `(Precedence, registration order)` so a higher-precedence
         // chord prefix (e.g., `Highest` `"Mod-a Mod-b"`) is never shadowed by a lower-precedence
         // single-stroke binding (`Default` `"Mod-a"`).
         for binding in bindings.iter() {
-            if binding.matches_sequence(&candidate) {
+            if binding.matches_sequence(candidate) {
                 if (binding.run)(self, window, cx) {
                     self.pending_chord.clear();
                     cx.stop_propagation();
                     cx.notify();
                     return;
                 }
-            } else if binding.is_prefix_for(&candidate) {
-                self.pending_chord = candidate;
+            } else if binding.is_prefix_for(candidate) {
+                self.pending_chord = candidate.to_vec();
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -1193,6 +1279,31 @@ impl EditorView {
             self.pending_chord.clear();
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+
+        // Prevent unhandled non-platform Control combinations (e.g. `Ctrl+Shift+Down` on macOS)
+        // and non-printable navigation keys from falling through into macOS
+        // `NSTextInputContext::handleEvent:`, which otherwise queries `selectedRange` /
+        // `attributedSubstringForProposedRange` on huge selections or inserts raw control chars.
+        // Preserves `Cmd+*` (`platform`), `Cmd+Ctrl+Space` (emoji picker), `Cmd+Ctrl+F`, and
+        // printable / dead-key typing (`Option+e`, etc.).
+        let mods = &event.keystroke.modifiers;
+        let is_non_printable_nav = matches!(
+            event.keystroke.key.as_str(),
+            "up" | "down"
+                | "left"
+                | "right"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+                | "backspace"
+                | "delete"
+                | "insert"
+        );
+        if (mods.control && !mods.platform) || (!mods.platform && is_non_printable_nav) {
+            cx.stop_propagation();
         }
     }
 }

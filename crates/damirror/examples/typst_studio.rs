@@ -109,16 +109,25 @@ fn hash_str(s: &str) -> u64 {
     hasher.finish()
 }
 
+const MAX_STUDY_SCAN_LINES: usize = 2_000;
+const MAX_STUDIO_LINE_BYTES: usize = 8_192;
+const FENCE_LOOKBACK_LINES: usize = 500;
+
 fn scan_study_elements(doc: &Text) -> (Vec<ParsedFlashcard>, usize, usize) {
     let mut flashcards = Vec::new();
     let mut tasks_total = 0usize;
     let mut tasks_done = 0usize;
 
-    let line_count = doc.len_lines();
+    let line_count = doc.len_lines().min(MAX_STUDY_SCAN_LINES);
     let mut i = 0;
     while i < line_count {
         let info = doc.line_info(i);
-        let text = doc.line_text(i);
+        let capped_to = if info.to - info.from <= MAX_STUDIO_LINE_BYTES {
+            info.to
+        } else {
+            doc.floor_char_boundary(info.from + MAX_STUDIO_LINE_BYTES)
+        };
+        let text = doc.slice_str(info.from..capped_to);
         let trimmed = text.trim();
 
         if trimmed.starts_with("- [ ] ") {
@@ -295,10 +304,19 @@ impl ViewPlugin for TypstLivePreviewPlugin {
     fn decorations(
         &self,
         state: &EditorState,
-        _viewport: Viewport,
+        viewport: Viewport,
         _is_focused: bool,
     ) -> Option<RangeSet<Decoration>> {
         let doc = state.doc();
+        let line_count = doc.len_lines();
+        let (start_line, end_line) = if viewport.last_line_excl > viewport.first_line {
+            (
+                viewport.first_line.min(line_count),
+                viewport.last_line_excl.min(line_count),
+            )
+        } else {
+            (0, line_count.min(200))
+        };
         let cursor = state.selection().main();
         let cursor_line = doc.line_of_byte(cursor.head);
         let theme = state.facet::<ThemeFacet>();
@@ -308,10 +326,13 @@ impl ViewPlugin for TypstLivePreviewPlugin {
 
         let mut entries: Vec<RangeEntry<Decoration>> = Vec::new();
 
-        // 1. Replace unfocused `#flashcard(...)` blocks with interactive GPUI Flashcard cards.
+        // 1. Replace unfocused `#flashcard(...)` blocks overlapping the visible viewport.
         let mut replaced_lines = HashSet::new();
         if let Some(study) = study {
             for fc in &study.flashcards {
+                if fc.end_line < start_line || fc.start_line >= end_line {
+                    continue;
+                }
                 let cursor_inside = cursor_line >= fc.start_line && cursor_line <= fc.end_line;
                 if !cursor_inside {
                     for l in fc.start_line..=fc.end_line {
@@ -347,16 +368,30 @@ impl ViewPlugin for TypstLivePreviewPlugin {
             }
         }
 
-        // 2. Per-line Typst live-preview + fenced Rust code highlighting
+        // 2. Per-line Typst live-preview + fenced Rust code highlighting (viewport-sliced!)
         let mut in_rust_code = false;
-        let line_count = doc.len_lines();
+        let lookback_start = start_line.saturating_sub(FENCE_LOOKBACK_LINES);
+        for l in lookback_start..start_line {
+            let li = doc.line_info(l);
+            let end = doc.floor_char_boundary(li.from.saturating_add(64).min(li.to));
+            let s = doc.slice_str(li.from..end);
+            let trimmed = s.trim();
+            if trimmed.starts_with("```") {
+                in_rust_code = !in_rust_code && trimmed.contains("rust");
+            }
+        }
 
-        for line_idx in 0..line_count {
+        for line_idx in start_line..end_line {
             if replaced_lines.contains(&line_idx) {
                 continue;
             }
             let info = doc.line_info(line_idx);
-            let text = doc.line_text(line_idx);
+            let capped_to = if info.to - info.from <= MAX_STUDIO_LINE_BYTES {
+                info.to
+            } else {
+                doc.floor_char_boundary(info.from + MAX_STUDIO_LINE_BYTES)
+            };
+            let text = doc.slice_str(info.from..capped_to);
             let trimmed = text.trim();
 
             if trimmed.starts_with("```") {

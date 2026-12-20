@@ -9,13 +9,19 @@ use std::sync::Arc;
 use damirror_language::{
     FoldRange, HighlightTag, ParseOutput, SyntaxTree, SyntaxTreeBuilder, Token,
 };
-use damirror_state::{Assoc, ChangeSet, Text};
+use damirror_state::{Assoc, ChangeSet, MapMode, Text};
 use gpui::SharedString;
 use tree_sitter::{
     InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, TextProvider, Tree,
 };
 
 use crate::config::{CaptureMapper, TreeSitterConfig};
+
+/// Document byte threshold above which `TreeSitterProvider` switches to on-demand
+/// viewport highlighting so multi-hundred-megabyte files stay responsive on every edit.
+pub(crate) const LARGE_DOC_VIEWPORT_THRESHOLD_BYTES: usize = 256 * 1024;
+const VIEWPORT_LOOKBACK_BYTES: usize = 4 * 1024;
+const MAX_VIEWPORT_PARSE_BYTES: usize = 64 * 1024;
 
 /// Stateful, reusable Tree-sitter parsing session.
 ///
@@ -80,13 +86,17 @@ impl TreeSitterSession {
     /// Incrementally updates the stored Tree-sitter [`Tree`] using `changes`, reparses
     /// only affected subtrees, and re-runs highlight queries only over the changed ranges.
     ///
-    /// Falls back cleanly to a full parse if no previous tree exists yet.
+    /// Falls back cleanly to a full parse if no previous tree exists yet or if `old_doc`
+    /// came from a different state branch (`last_doc_version != old_doc.version_id()`).
     pub fn parse_incremental(
         &mut self,
         old_doc: &Text,
         new_doc: &Text,
         changes: &ChangeSet,
     ) -> ParseOutput {
+        if self.last_doc_version != old_doc.version_id() {
+            return self.parse(new_doc);
+        }
         let Some(mut old_tree) = self.tree.take() else {
             return self.parse(new_doc);
         };
@@ -114,7 +124,6 @@ impl TreeSitterSession {
         let dirty_bytes: usize = dirty_windows.iter().map(|r| r.end - r.start).sum();
 
         let tokens = if self.last_tokens.is_empty()
-            || !self.config.inline_injections.is_empty()
             || dirty_windows.is_empty()
             || dirty_bytes * 2 >= doc_len.max(1)
         {
@@ -133,6 +142,56 @@ impl TreeSitterSession {
             tokens,
             tree: syntax_tree,
         }
+    }
+
+    /// Highlights only the bounded visible `viewport` slice for huge documents exceeding
+    /// `LARGE_DOC_VIEWPORT_THRESHOLD_BYTES` (keeps 2M-line files `< 1ms` per frame).
+    pub(crate) fn tokenize_viewport(&mut self, doc: &Text, viewport: Range<usize>) -> Vec<Token> {
+        let len = doc.len_bytes();
+        let vp_start = doc.floor_char_boundary(viewport.start.min(len));
+        let vp_end = doc.floor_char_boundary(
+            viewport
+                .end
+                .min(len)
+                .min(vp_start.saturating_add(MAX_VIEWPORT_PARSE_BYTES)),
+        );
+        if vp_start >= vp_end {
+            return Vec::new();
+        }
+        let min_ctx = doc.floor_char_boundary(vp_start.saturating_sub(VIEWPORT_LOOKBACK_BYTES));
+        let line_ctx_start = doc.line_info_at(min_ctx).from;
+        let ctx_start = if vp_start.saturating_sub(line_ctx_start) > VIEWPORT_LOOKBACK_BYTES * 2 {
+            min_ctx
+        } else {
+            line_ctx_start
+        };
+        let raw_ctx_end = doc.line_info_at(vp_end).to_with_newline.min(len);
+        let ctx_end = doc.floor_char_boundary(
+            raw_ctx_end.min(ctx_start.saturating_add(MAX_VIEWPORT_PARSE_BYTES)),
+        );
+        if ctx_start >= ctx_end {
+            return Vec::new();
+        }
+
+        let slice = doc.slice_str(ctx_start..ctx_end);
+        let slice_doc = Text::from(slice.as_ref());
+        let Some(slice_tree) = parse_text(&mut self.parser, &slice_doc, None) else {
+            return Vec::new();
+        };
+        let mut tokens = self.extract_tokens_in_range(&slice_tree, &slice_doc, None);
+        for tok in &mut tokens {
+            tok.range.start += ctx_start;
+            tok.range.end += ctx_start;
+        }
+        tokens.retain(|t| t.range.end >= vp_start && t.range.start <= vp_end);
+        tokens
+    }
+
+    /// Queries the foldable range starting on a single 0-based `line` in `O(depth)` time
+    /// without walking the entire AST.
+    pub(crate) fn foldable_range_at_line(&mut self, doc: &Text, line: usize) -> Option<FoldRange> {
+        let tree = self.tree.as_ref()?;
+        extract_fold_at_line(tree, &self.config, &mut self.cursor, doc, line)
     }
 
     /// Returns the cached [`SyntaxTree`] if `doc` matches the most recently parsed snapshot.
@@ -206,9 +265,11 @@ impl TreeSitterSession {
             &mut raw_captures,
         );
 
-        // Inline injections (e.g. Markdown inline bold/italic/code/links) in one pass each.
+        // Inline injections (e.g. Markdown inline bold/italic/code/links) scoped to `byte_range`
+        // so incremental edits only re-parse inline hosts overlapping the dirty window.
         for (idx, inj) in self.config.inline_injections.iter().enumerate() {
-            let ranges = collect_node_ranges(tree.root_node(), &inj.host_node_kinds);
+            let ranges =
+                collect_node_ranges(tree.root_node(), &inj.host_node_kinds, byte_range.as_ref());
             if ranges.is_empty() {
                 continue;
             }
@@ -248,17 +309,27 @@ impl TreeSitterSession {
         changes: &ChangeSet,
         dirty_windows: &[Range<usize>],
     ) -> Vec<Token> {
-        let desc = changes.desc();
+        let table = changes.desc().build_map_table();
+        let mut map_cursor = 0usize;
 
-        // 1. Remap untouched tokens outside all dirty windows.
-        //    Untouched tokens shift by exact UTF-8 byte deltas, so mapped positions stay on
-        //    valid char boundaries without per-token rope binary searches.
+        // 1. Remap untouched tokens outside all dirty windows in O(T + C).
         let doc_len = new_doc.len_bytes();
         let mut preserved: Vec<Token> = Vec::with_capacity(self.last_tokens.len());
         let mut win_idx = 0usize;
         for tok in &self.last_tokens {
-            let start = desc.map_pos(tok.range.start, Assoc::After).min(doc_len);
-            let end = desc.map_pos(tok.range.end, Assoc::Before).min(doc_len);
+            let start = table
+                .map_pos_monotonic(
+                    &mut map_cursor,
+                    tok.range.start,
+                    Assoc::After,
+                    MapMode::Simple,
+                )
+                .unwrap_or(0)
+                .min(doc_len);
+            let end = table
+                .map_pos_from(map_cursor, tok.range.end, Assoc::Before, MapMode::Simple)
+                .unwrap_or(start)
+                .min(doc_len);
             if start >= end {
                 continue;
             }
@@ -272,14 +343,14 @@ impl TreeSitterSession {
             preserved.push(Token::new(start..end, tok.tag.clone()));
         }
 
-        // 2. Query only the dirty windows and merge in sorted order.
+        // 2. Query only the dirty windows and merge in sorted order (moving out of `preserved`).
         let mut fresh_groups: Vec<Vec<Token>> = Vec::with_capacity(dirty_windows.len());
         for win in dirty_windows {
             fresh_groups.push(self.extract_tokens_in_range(new_tree, new_doc, Some(win.clone())));
         }
 
         let mut merged: Vec<Token> = Vec::with_capacity(preserved.len() + 64);
-        let mut p_idx = 0usize;
+        let mut p_iter = preserved.into_iter().peekable();
 
         let push_coalesced = |out: &mut Vec<Token>, tok: Token| {
             if let Some(prev) = out.last_mut()
@@ -293,17 +364,19 @@ impl TreeSitterSession {
         };
 
         for (win, fresh) in dirty_windows.iter().zip(fresh_groups) {
-            while p_idx < preserved.len() && preserved[p_idx].range.end <= win.start {
-                push_coalesced(&mut merged, preserved[p_idx].clone());
-                p_idx += 1;
+            while let Some(tok) = p_iter.peek() {
+                if tok.range.end <= win.start {
+                    push_coalesced(&mut merged, p_iter.next().unwrap());
+                } else {
+                    break;
+                }
             }
             for tok in fresh {
                 push_coalesced(&mut merged, tok);
             }
         }
-        while p_idx < preserved.len() {
-            push_coalesced(&mut merged, preserved[p_idx].clone());
-            p_idx += 1;
+        for tok in p_iter {
+            push_coalesced(&mut merged, tok);
         }
 
         merged
@@ -447,7 +520,7 @@ impl<'a> TextProvider<&'a [u8]> for RopeTextProvider<'a> {
 // ---------------------------------------------------------------------------
 
 /// Converts a `damirror-state` [`ChangeSet`] into sequential Tree-sitter [`InputEdit`]s
-/// suitable for `tree.edit(&edit)`.
+/// suitable for `tree.edit(&edit)` in `O(K log N)` with zero heap copies of deleted text.
 pub fn changeset_to_input_edits(
     old_doc: &Text,
     new_doc: &Text,
@@ -465,8 +538,17 @@ pub fn changeset_to_input_edits(
         let old_end_position = if deleted_len == 0 {
             start_position
         } else {
-            let deleted = old_doc.slice_str(from_a..to_a);
-            advance_point(start_position, &deleted)
+            let old_start = byte_to_point(old_doc, from_a);
+            let old_end = byte_to_point(old_doc, to_a);
+            let row_delta = old_end.row.saturating_sub(old_start.row);
+            if row_delta == 0 {
+                Point::new(
+                    start_position.row,
+                    start_position.column + old_end.column.saturating_sub(old_start.column),
+                )
+            } else {
+                Point::new(start_position.row + row_delta, old_end.column)
+            }
         };
 
         edits.push(InputEdit {
@@ -486,25 +568,6 @@ fn byte_to_point(doc: &Text, byte: usize) -> Point {
     let clamped = byte.min(doc.len_bytes());
     let info = doc.line_info_at(clamped);
     Point::new(info.index, clamped - info.from)
-}
-
-fn advance_point(mut pos: Point, text: &str) -> Point {
-    let bytes = text.as_bytes();
-    let mut last_nl = None;
-    let mut newlines = 0usize;
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == b'\n' {
-            newlines += 1;
-            last_nl = Some(idx);
-        }
-    }
-    if let Some(nl_idx) = last_nl {
-        pos.row += newlines;
-        pos.column = bytes.len() - nl_idx - 1;
-    } else {
-        pos.column += bytes.len();
-    }
-    pos
 }
 
 // ---------------------------------------------------------------------------
@@ -750,23 +813,28 @@ fn build_syntax_tree(root: Node<'_>, doc_len: usize) -> SyntaxTree {
     }
 }
 
-/// Collects non-overlapping `tree_sitter::Range`s for every node matching `kinds`.
+/// Collects non-overlapping `tree_sitter::Range`s for every node matching `kinds`,
+/// pruning subtrees outside `byte_range` when provided.
 fn collect_node_ranges(
     root: Node<'_>,
     kinds: &std::collections::HashSet<String>,
+    byte_range: Option<&Range<usize>>,
 ) -> Vec<tree_sitter::Range> {
     let mut out = Vec::new();
     let mut cursor = root.walk();
 
     loop {
         let node = cursor.node();
-        if kinds.contains(node.kind()) {
+        let outside =
+            byte_range.is_some_and(|w| node.end_byte() <= w.start || node.start_byte() >= w.end);
+
+        if !outside && kinds.contains(node.kind()) {
             let r = node.range();
             if r.start_byte < r.end_byte {
                 out.push(r);
             }
             // Don't descend inside a matched injection host node.
-        } else if cursor.goto_first_child() {
+        } else if !outside && cursor.goto_first_child() {
             continue;
         }
 
@@ -779,6 +847,107 @@ fn collect_node_ranges(
             }
         }
     }
+}
+
+/// Resolves the outermost foldable range starting on `line` in `O(depth)` time via
+/// `TreeCursor::goto_first_child_for_byte` and line-scoped `folds.scm` queries.
+pub(crate) fn extract_fold_at_line(
+    tree: &Tree,
+    config: &TreeSitterConfig,
+    cursor: &mut QueryCursor,
+    doc: &Text,
+    line: usize,
+) -> Option<FoldRange> {
+    let line_count = doc.len_lines();
+    if !config.has_folding() || line + 1 >= line_count {
+        return None;
+    }
+    let line_info = doc.line_info(line);
+    let doc_len = doc.len_bytes();
+    let mut best_end: Option<usize> = None;
+
+    let mut consider = |byte_range: Range<usize>| {
+        if byte_range.start >= byte_range.end {
+            return;
+        }
+        let start_line = doc.line_of_byte(byte_range.start.min(doc_len));
+        if start_line != line {
+            return;
+        }
+        let end_probe = byte_range.end.saturating_sub(1).min(doc_len);
+        let mut end_line = doc.line_of_byte(end_probe);
+        while end_line > start_line && is_line_blank(doc, end_line) {
+            end_line -= 1;
+        }
+        if end_line > start_line && end_line < line_count {
+            best_end = Some(best_end.map_or(end_line, |cur| cur.max(end_line)));
+        }
+    };
+
+    // 1. Line-scoped `@fold` query captures.
+    if let Some(folds_query) = config.folds_query.as_ref() {
+        cursor.set_byte_range(line_info.from..line_info.to_with_newline.max(line_info.from + 1));
+        let names = folds_query.capture_names();
+        let provider = RopeTextProvider { doc };
+        let mut caps = cursor.captures(folds_query, tree.root_node(), provider);
+        while let Some((m, cap_idx)) = caps.next() {
+            let cap = m.captures[*cap_idx];
+            if names[cap.index as usize] == "fold" {
+                consider(cap.node.byte_range());
+            }
+        }
+    }
+
+    // 2. Range-pruned TreeCursor descent touching ONLY nodes intersecting `[line_info.from, line_info.to]`.
+    if !config.fold_node_kinds.is_empty() {
+        let mut stack: Vec<Node<'_>> = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            let r = node.byte_range();
+            if r.end <= line_info.from || r.start > line_info.to {
+                continue;
+            }
+            if r.start >= line_info.from
+                && r.start <= line_info.to
+                && r.end > line_info.to
+                && node.is_named()
+                && config.fold_node_kinds.contains(node.kind())
+            {
+                consider(r);
+            }
+            let mut walk = node.walk();
+            if walk.goto_first_child_for_byte(line_info.from).is_some() {
+                loop {
+                    let child = walk.node();
+                    if child.start_byte() > line_info.to {
+                        break;
+                    }
+                    if child.end_byte() > line_info.from {
+                        stack.push(child);
+                    }
+                    if !walk.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    best_end.map(|end_line| FoldRange {
+        start_line: line,
+        end_line,
+    })
+}
+
+fn is_line_blank(doc: &Text, line_idx: usize) -> bool {
+    let info = doc.line_info(line_idx);
+    if info.from >= info.to {
+        return true;
+    }
+    let end = doc.floor_char_boundary(info.from.saturating_add(512).min(info.to));
+    if !doc.slice_str(info.from..end).trim().is_empty() {
+        return false;
+    }
+    end >= info.to
 }
 
 // ---------------------------------------------------------------------------

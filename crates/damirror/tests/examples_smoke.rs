@@ -10,6 +10,8 @@
 
 #![allow(clippy::duplicate_mod)]
 
+use std::time::Duration;
+
 use damirror::{
     CloseSearch, CompletionField, FoldField, HighlightTag, LintField, MoveCompletionSelection,
     OpenSearch, PanelFacet, SearchField, SyntaxField, ToggleFoldAtLine, ToggleLintPanel,
@@ -38,6 +40,32 @@ fn draw_frame(win: AnyWindowHandle, cx: &mut gpui::AsyncApp) {
         let _ = window.draw(cx);
     })
     .expect("headless window draw pass succeeded");
+}
+
+/// Polls until `CodeIdeApp`'s background `async_linter_fn` delivers diagnostics (usually <5ms).
+async fn wait_for_ide_diagnostics(
+    ide_win: gpui::WindowHandle<code_ide_example::CodeIdeApp>,
+    min_count: usize,
+    cx: &mut gpui::AsyncApp,
+) {
+    for _ in 0..100 {
+        let count = ide_win
+            .update(cx, |app, _, cx| {
+                app.editor
+                    .read(cx)
+                    .state()
+                    .field::<LintField>()
+                    .counts()
+                    .total()
+            })
+            .expect("read ide diagnostic count");
+        if count >= min_count {
+            return;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(5))
+            .await;
+    }
 }
 
 fn main() {
@@ -372,6 +400,7 @@ fn main() {
             // 3. Boot & exercise `examples/code_ide.rs` (`CodeIdeApp` + `damirror-language`)
             // =================================================================
             let ide_win = ide_task.await.expect("code_ide window opened");
+            wait_for_ide_diagnostics(ide_win, 2, cx).await;
             draw_frame(ide_win.into(), cx);
 
             let struct_line = ide_win
@@ -443,6 +472,11 @@ fn main() {
             ide_win
                 .update(cx, |app, window, cx| {
                     app.switch_language(code_ide_example::DemoLanguage::Rust, window, cx);
+                })
+                .expect("code_ide switch back to Rust");
+            wait_for_ide_diagnostics(ide_win, 2, cx).await;
+            ide_win
+                .update(cx, |app, _window, cx| {
                     app.editor.update(cx, |ed, cx| {
                         let first_diag_pos = ed.state().field::<LintField>().diagnostics()[0]
                             .range

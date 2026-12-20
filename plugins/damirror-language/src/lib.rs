@@ -513,4 +513,166 @@ fn demo(x: usize) {
             doc.len_bytes()
         );
     }
+
+    #[test]
+    fn incremental_rust_tokenizer_matches_full_parse_across_tricky_edits() {
+        let initial = concat!(
+            "#[derive(Debug, Clone)]\n",
+            "pub struct Demo<'a> {\n",
+            "    name: &'a str,\n",
+            "    raw: &'static str,\n",
+            "}\n",
+            "/* outer /* inner */ still comment */\n",
+            "pub fn run() {\n",
+            "    let s = r#\"multi\nline\nraw\"#;\n",
+            "    let c = '\\'';\n",
+            "    println!(\"{}\", s);\n",
+            "}\n",
+        );
+
+        let mut state = EditorState::create(initial, rust_language());
+        assert_eq!(
+            state.field::<SyntaxField>().as_slice(),
+            RustTokenizer.tokenize(state.doc()).as_slice()
+        );
+
+        let edits: Vec<TransactionSpec> = vec![
+            // 1. Insert plain identifier in middle
+            TransactionSpec::new().insert(35, "/* edited */ "),
+            // 2. Open an unclosed block comment across lines, then close it
+            TransactionSpec::new().insert(0, "/* open\n"),
+            TransactionSpec::new().insert(14, " */ "),
+            // 3. Delete a newline (line join)
+            TransactionSpec::new().delete(23..24),
+            // 4. Insert an attribute and later type its closing `]`
+            TransactionSpec::new().insert(0, "#[cfg(test\n"),
+            TransactionSpec::new().insert(10, ")]"),
+            // 5. Append an unclosed block comment at EOF, then append text after it
+            {
+                let end = state.doc().len_bytes();
+                TransactionSpec::new().insert(end, "/* eof comment\n")
+            },
+        ];
+
+        for spec in edits {
+            state = state.update(spec).unwrap().into_state();
+            let expected = RustTokenizer.tokenize(state.doc());
+            assert_eq!(
+                state.field::<SyntaxField>().as_slice(),
+                expected.as_slice(),
+                "Rust incremental tokens diverged on doc:\n{}",
+                state.doc()
+            );
+            let expected_tree = SyntaxTree::from_tokens_and_delimiters(state.doc(), &expected);
+            assert_eq!(syntax_tree(&state).unwrap(), &expected_tree);
+        }
+
+        // Now append text AFTER the unclosed EOF block comment!
+        let end = state.doc().len_bytes();
+        state = state
+            .update(TransactionSpec::new().insert(end, "fn still_commented() {}\n"))
+            .unwrap()
+            .into_state();
+        let expected = RustTokenizer.tokenize(state.doc());
+        assert_eq!(
+            state.field::<SyntaxField>().as_slice(),
+            expected.as_slice(),
+            "Appending after unclosed EOF block comment must stay inside comment"
+        );
+
+        // Close it and append real code.
+        let end = state.doc().len_bytes();
+        state = state
+            .update(TransactionSpec::new().insert(end, "*/\npub fn after() {}\n"))
+            .unwrap()
+            .into_state();
+        let expected = RustTokenizer.tokenize(state.doc());
+        assert_eq!(state.field::<SyntaxField>().as_slice(), expected.as_slice());
+    }
+
+    #[test]
+    fn incremental_typst_tokenizer_matches_full_parse_across_tricky_edits() {
+        let initial = concat!(
+            "= Heading One\n",
+            "#let x = 12pt\n",
+            "Some *bold* text and $a + b$ math.\n",
+            "```rust\n",
+            "let z = 1;\n",
+            "```\n",
+            "/* block\ncomment */\n",
+            "See @ref <label>\n",
+        );
+
+        let mut state = EditorState::create(initial, typst_language());
+        assert_eq!(
+            state.field::<SyntaxField>().as_slice(),
+            TypstTokenizer.tokenize(state.doc()).as_slice()
+        );
+
+        let specs = [
+            TransactionSpec::new().insert(0, "=="),
+            TransactionSpec::new().insert(20, " $x$ "),
+            TransactionSpec::new().insert(50, "```unclosed\n"),
+            TransactionSpec::new().insert(62, "```\n"),
+            TransactionSpec::new().delete(15..16),
+        ];
+
+        for spec in specs {
+            state = state.update(spec).unwrap().into_state();
+            let expected = TypstTokenizer.tokenize(state.doc());
+            assert_eq!(
+                state.field::<SyntaxField>().as_slice(),
+                expected.as_slice(),
+                "Typst incremental tokens diverged on doc:\n{}",
+                state.doc()
+            );
+            let expected_tree = SyntaxTree::from_tokens_and_delimiters(state.doc(), &expected);
+            assert_eq!(syntax_tree(&state).unwrap(), &expected_tree);
+        }
+
+        // Unclosed raw fence at EOF + append text
+        let end = state.doc().len_bytes();
+        state = state
+            .update(TransactionSpec::new().insert(end, "```typst\n"))
+            .unwrap()
+            .into_state();
+        let end = state.doc().len_bytes();
+        state = state
+            .update(TransactionSpec::new().insert(end, "#let inside_raw = 1\n"))
+            .unwrap()
+            .into_state();
+        assert_eq!(
+            state.field::<SyntaxField>().as_slice(),
+            TypstTokenizer.tokenize(state.doc()).as_slice()
+        );
+    }
+
+    #[test]
+    fn large_doc_viewport_mode_recovers_on_shrink_and_preserves_lazy_tree() {
+        // Exceed 256 KB threshold so RustTokenizer enters viewport-driven mode.
+        let mut big = String::with_capacity(300_000);
+        for i in 0..6_000 {
+            big.push_str(&format!("pub fn f_{i}(x: usize) -> usize {{ x + {i} }}\n"));
+        }
+        assert!(big.len() > 256 * 1024);
+
+        let state = EditorState::create(big.as_str(), rust_language());
+        // Eager full-doc token list is deferred in huge-doc mode.
+        assert!(state.field::<SyntaxField>().is_empty());
+
+        // Lazy SyntaxTree still resolves accurately when explicitly queried.
+        let tree = syntax_tree(&state).expect("SyntaxTreeField present");
+        let mid_brace = big.find("{ x + 10 }").unwrap() + 2;
+        assert!(tree.enclosing_of_kind(mid_brace, "BraceBlock").is_some());
+
+        // Deleting back below 256 KB seamlessly re-populates SyntaxField.
+        let shrunk = state
+            .update(TransactionSpec::new().replace(0..state.doc().len_bytes(), "pub fn ok() {}\n"))
+            .unwrap()
+            .into_state();
+        assert_eq!(
+            shrunk.field::<SyntaxField>().as_slice(),
+            RustTokenizer.tokenize(shrunk.doc()).as_slice()
+        );
+    }
 }

@@ -20,11 +20,11 @@ pub use damirror_tree_sitter as tree_sitter;
 pub use damirror_view as view;
 
 pub use damirror_state::{
-    AddToHistory, Affinity, Annotation, Assoc, AtomicRanges, ChangeDesc, ChangeError, ChangeOp,
-    ChangeSet, ChangeSpec, Compartment, DynamicFieldExt, EditorSelection, EditorState, Extension,
-    Facet, FilterResult, IntoExtension, LineInfo, MapMode, Precedence, RangeEntry, RangeSet,
-    RangeSetBuilder, ReadOnly, ReconfigureAll, SelectionRange, StateEffect, StateField,
-    StateFieldExt, StateFieldKey, TabSize, Text, Transaction, TransactionExtender,
+    AddToHistory, Affinity, Annotation, Assoc, AtomicRanges, ChangeDesc, ChangeDescTable,
+    ChangeError, ChangeOp, ChangeSet, ChangeSpec, Compartment, DynamicFieldExt, EditorSelection,
+    EditorState, Extension, Facet, FilterResult, IntoExtension, LineInfo, MapMode, Precedence,
+    RangeEntry, RangeSet, RangeSetBuilder, ReadOnly, ReconfigureAll, SelectionRange, StateEffect,
+    StateField, StateFieldExt, StateFieldKey, TabSize, Text, Transaction, TransactionExtender,
     TransactionFilter, TransactionSpec, UserEvent, facet_from_field, facet_from_field_many,
     facet_of, read_only, tab_size, transaction_extender, transaction_filter,
 };
@@ -53,12 +53,12 @@ pub use damirror_commands::{
     CommentTokensFacet, HistoryConfig, HistoryField, HistoryState, comment_tokens,
     copy_line_down_spec, copy_line_up_spec, default_keymap, delete_backward_spec,
     delete_backward_with_decorations_spec, delete_forward_spec,
-    delete_forward_with_decorations_spec, delete_line_backward_spec, delete_word_backward_spec,
-    history, history_keymap, history_with_config, indent_less_spec, indent_more_spec,
-    insert_tab_spec, insert_text_spec, move_doc_boundary_spec, move_horizontal_spec,
-    move_horizontal_with_decorations_spec, move_line_boundary_spec, move_line_down_spec,
-    move_line_up_spec, redo, redo_spec, select_all_spec, selected_text, toggle_line_comment_spec,
-    undo, undo_spec,
+    delete_forward_with_decorations_spec, delete_line_backward_spec, delete_selections_spec,
+    delete_word_backward_spec, history, history_keymap, history_with_config, indent_less_spec,
+    indent_more_spec, insert_tab_spec, insert_text_spec, move_doc_boundary_spec,
+    move_horizontal_spec, move_horizontal_with_decorations_spec, move_line_boundary_spec,
+    move_line_down_spec, move_line_up_spec, redo, redo_spec, select_all_spec, selected_text,
+    toggle_line_comment_spec, undo, undo_spec,
 };
 
 #[cfg(feature = "autocomplete")]
@@ -72,10 +72,10 @@ pub use damirror_autocomplete::{
 
 #[cfg(feature = "search")]
 pub use damirror_search::{
-    CloseSearch, OpenSearch, SearchField, SearchQuery, SearchState, SetSearchQuery,
-    ToggleCaseSensitive, ToggleWholeWord, find_all_matches, find_next_spec, find_previous_spec,
-    highlight_selection_matches, open_search_spec, replace_all_spec, replace_next_spec,
-    search as search_ext, search_keymap, select_next_occurrence_spec,
+    CloseSearch, MAX_SEARCH_MATCHES, OpenSearch, SearchField, SearchQuery, SearchState,
+    SetSearchQuery, ToggleCaseSensitive, ToggleWholeWord, find_all_matches, find_next_spec,
+    find_previous_spec, highlight_selection_matches, open_search_spec, replace_all_spec,
+    replace_next_spec, search as search_ext, search_keymap, select_next_occurrence_spec,
 };
 
 #[cfg(feature = "language")]
@@ -95,12 +95,13 @@ pub use damirror_language::{
 
 #[cfg(feature = "lint")]
 pub use damirror_lint::{
-    ClearDiagnostics, CloseLintPanel, Diagnostic, DiagnosticAction, DiagnosticActionFn,
-    DiagnosticCounts, ForceLint, LintField, LintSource, LintSourceFacet, LintState, OpenLintPanel,
-    SetDiagnostics, Severity, ToggleLintPanel, close_lint_panel, lint as lint_ext,
-    lint_decorations, lint_field, lint_gutter, lint_keymap, lint_tooltip, linter, linter_fn,
-    next_diagnostic, next_diagnostic_spec, open_lint_panel, previous_diagnostic,
-    previous_diagnostic_spec, set_diagnostics_spec, toggle_lint_panel,
+    ClearDiagnostics, CloseLintPanel, DEFAULT_ASYNC_LINT_DELAY, Diagnostic, DiagnosticAction,
+    DiagnosticActionFn, DiagnosticCounts, ForceLint, LintField, LintSource, LintSourceFacet,
+    LintState, OpenLintPanel, SetDiagnostics, Severity, ToggleLintPanel, async_linter,
+    async_linter_fn, close_lint_panel, lint as lint_ext, lint_decorations, lint_field, lint_gutter,
+    lint_keymap, lint_tooltip, linter, linter_fn, next_diagnostic, next_diagnostic_spec,
+    open_lint_panel, previous_diagnostic, previous_diagnostic_spec, set_diagnostics_spec,
+    toggle_lint_panel,
 };
 
 #[cfg(feature = "tree-sitter")]

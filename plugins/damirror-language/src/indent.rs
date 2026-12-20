@@ -93,6 +93,45 @@ pub fn indent_service_fn(
     indent_service(FnIndentService(f))
 }
 
+/// Maximum prefix/suffix bytes inspected per line during indentation heuristics so
+/// multi-megabyte minified single lines never allocate megabytes on `Enter` or `}`.
+const MAX_INDENT_SCAN_BYTES: usize = 1_024;
+
+/// Returns `(indent_byte_len, visual_cols, first_non_ws_char)` for `line_idx` without
+/// allocating the full line.
+fn scan_line_start(doc: &Text, line_idx: usize, tab: usize) -> (usize, usize, Option<char>) {
+    let info = doc.line_info(line_idx);
+    let probe_end =
+        doc.floor_char_boundary(info.from.saturating_add(MAX_INDENT_SCAN_BYTES).min(info.to));
+    let slice = doc.slice_str(info.from..probe_end);
+    let mut byte_len = 0usize;
+    let mut cols = 0usize;
+    for ch in slice.chars() {
+        if ch == ' ' {
+            byte_len += 1;
+            cols += 1;
+        } else if ch == '\t' {
+            byte_len += 1;
+            cols += tab;
+        } else {
+            return (byte_len, cols, Some(ch));
+        }
+    }
+    (byte_len, cols, None)
+}
+
+/// Returns the last non-whitespace character on `line_idx` without allocating the full line.
+fn last_non_ws_on_line(doc: &Text, line_idx: usize) -> Option<char> {
+    let info = doc.line_info(line_idx);
+    if info.from >= info.to {
+        return None;
+    }
+    let probe_start =
+        doc.floor_char_boundary(info.to.saturating_sub(MAX_INDENT_SCAN_BYTES).max(info.from));
+    let slice = doc.slice_str(probe_start..info.to);
+    slice.trim_end().chars().next_back()
+}
+
 /// Built-in indentation oracle that consults [`syntax_tree`] nesting (`BraceBlock`,
 /// `ParenGroup`, `BracketGroup`) when available, or falls back to previous-line indent
 /// and delimiter heuristics.
@@ -101,15 +140,14 @@ pub struct DefaultIndentService;
 impl IndentService for DefaultIndentService {
     fn line_indent(&self, ctx: &IndentContext<'_>) -> Option<usize> {
         let tab = ctx.tab_size;
-        let line_text = ctx.line_text();
-        let trimmed = line_text.trim_start();
-        let starts_with_closer =
-            trimmed.starts_with('}') || trimmed.starts_with(')') || trimmed.starts_with(']');
+        let (_, _, first_non_ws) = scan_line_start(ctx.doc, ctx.line_index, tab);
+        let starts_with_closer = matches!(first_non_ws, Some('}' | ')' | ']'));
 
-        // 1. If a structured SyntaxTree is active and aligned with `ctx.doc`, derive
-        //    indentation directly from enclosing delimiter/block nodes.
+        // 1. If a structured SyntaxTree is active, aligned with `ctx.doc`, AND not deferred
+        //    on a huge (>256 KB) document, derive indentation from enclosing delimiter blocks.
         if ctx.doc.len_bytes() == ctx.state.doc().len_bytes()
             && let Some(tree) = ctx.syntax_tree()
+            && !tree.is_lazy_from_provider()
         {
             let probe = ctx.line_start;
             let mut depth = 0usize;
@@ -128,17 +166,13 @@ impl IndentService for DefaultIndentService {
             return Some(depth * tab);
         }
 
-        // 2. Fallback heuristic using the preceding line in `ctx.doc`.
-        let Some(prev_text) = ctx.prev_line_text() else {
+        // 2. Fallback heuristic using the preceding line in `ctx.doc` (bounded O(1) scan).
+        let Some(prev_idx) = ctx.line_index.checked_sub(1) else {
             return Some(0);
         };
-        let base: usize = prev_text
-            .bytes()
-            .take_while(|&b| b == b' ' || b == b'\t')
-            .map(|b| if b == b'\t' { tab } else { 1 })
-            .sum();
+        let (_, base, _) = scan_line_start(ctx.doc, prev_idx, tab);
         let opens = matches!(
-            prev_text.trim_end().chars().next_back(),
+            last_non_ws_on_line(ctx.doc, prev_idx),
             Some('{' | '(' | '[')
         );
         let indent = if opens { base + tab } else { base };
@@ -181,13 +215,11 @@ pub fn indent_line_spec(state: &EditorState, line_idx: usize) -> Option<Transact
     }
     let info = doc.line_info(line_idx);
     let desired = get_indentation(state, info.from)?;
-    let line_text = doc.line_text(line_idx);
-    let cur_ws_len = line_text
-        .bytes()
-        .take_while(|&b| b == b' ' || b == b'\t')
-        .count();
+    let tab = *state.facet::<TabSize>();
+    let (cur_ws_len, _, _) = scan_line_start(doc, line_idx, tab);
+    let cur_ws = doc.slice_str(info.from..info.from + cur_ws_len);
     let replacement = " ".repeat(desired);
-    if line_text[..cur_ws_len] == replacement {
+    if cur_ws.as_ref() == replacement {
         return None;
     }
     Some(
@@ -215,13 +247,16 @@ pub fn auto_indent() -> Extension {
             return None;
         }
 
-        let mut single: Option<(usize, usize, usize, usize, String)> = None;
+        let mut single: Option<(usize, usize, usize, usize, char)> = None;
         let mut count = 0usize;
         tr.changes()
             .iter_changes(|from_a, to_a, from_b, to_b, ins| {
                 count += 1;
-                if count == 1 {
-                    single = Some((from_a, to_a, from_b, to_b, ins.to_owned()));
+                if count == 1
+                    && ins.len() == 1
+                    && let Some(ch) = ins.chars().next()
+                {
+                    single = Some((from_a, to_a, from_b, to_b, ch));
                 }
             });
         if count != 1 {
@@ -234,23 +269,20 @@ pub fn auto_indent() -> Extension {
 
         // Case 1: Enter (`"\n"`) -> consult custom IndentService on the NEW line in `tr.new_doc()`,
         // preserve indent, indent after openers, and split `{|}`.
-        if inserted == "\n" {
+        if inserted == '\n' {
             let prev_line_idx = doc.line_of_byte(from_b);
-            let prev_text = doc.line_text(prev_line_idx);
-            let base_indent_len = prev_text
-                .bytes()
-                .take_while(|&b| b == b' ' || b == b'\t')
-                .count();
-            let base_indent = &prev_text[..base_indent_len];
+            let prev_info = doc.line_info(prev_line_idx);
+            let (base_indent_len, _, _) = scan_line_start(doc, prev_line_idx, tab);
+            let base_indent = doc.slice_str(prev_info.from..prev_info.from + base_indent_len);
 
-            let trimmed_prev = prev_text.trim_end();
-            let last_non_ws = trimmed_prev.chars().next_back();
+            let last_non_ws = last_non_ws_on_line(doc, prev_line_idx);
             let opens_block = matches!(last_non_ws, Some('{' | '(' | '['));
 
             let cur_line_idx = doc.line_of_byte(to_b);
             let cur_info = doc.line_info(cur_line_idx);
-            let cur_text = doc.line_text(cur_line_idx);
-            let after_cursor = &cur_text[(to_b - cur_info.from).min(cur_text.len())..];
+            let after_end = doc
+                .floor_char_boundary(to_b.saturating_add(MAX_INDENT_SCAN_BYTES).min(cur_info.to));
+            let after_cursor = doc.slice_str(to_b.min(after_end)..after_end);
             let next_non_ws = after_cursor.trim_start().chars().next();
 
             let is_matching_pair = matches!(
@@ -275,7 +307,7 @@ pub fn auto_indent() -> Extension {
                 " ".repeat(cols)
             } else {
                 let mut s = String::with_capacity(base_indent.len() + tab);
-                s.push_str(base_indent);
+                s.push_str(&base_indent);
                 if opens_block {
                     for _ in 0..tab {
                         s.push(' ');
@@ -306,15 +338,14 @@ pub fn auto_indent() -> Extension {
         }
 
         // Case 2: Typing `}`, `)`, or `]` on an otherwise whitespace-only indented line.
-        if matches!(inserted.as_str(), "}" | ")" | "]") {
+        if matches!(inserted, '}' | ')' | ']') {
             let line_idx = doc.line_of_byte(from_b);
             let info = doc.line_info(line_idx);
             let local_start = from_b.saturating_sub(info.from);
-            if local_start == 0 {
+            if local_start == 0 || local_start > MAX_INDENT_SCAN_BYTES {
                 return None;
             }
-            let line_text = doc.line_text(line_idx);
-            let before = &line_text[..local_start.min(line_text.len())];
+            let before = doc.slice_str(info.from..from_b.min(info.to));
             if !before.bytes().all(|b| b == b' ' || b == b'\t') {
                 return None;
             }
@@ -330,7 +361,7 @@ pub fn auto_indent() -> Extension {
                 if let Some(desired) = custom_services.iter().find_map(|svc| svc.line_indent(&ctx))
                 {
                     let replacement = " ".repeat(desired);
-                    if before != replacement {
+                    if before.as_ref() != replacement {
                         let next_cursor = info.from + replacement.len() + (to_b - from_b);
                         return Some(
                             TransactionSpec::new()

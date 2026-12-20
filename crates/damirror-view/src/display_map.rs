@@ -92,7 +92,7 @@ impl LineProjection {
 
         for deco in inline_decos {
             let start = snap_char(line_text, deco.local_range.start.min(len));
-            let end = snap_char(line_text, deco.local_range.end.min(len));
+            let end = snap_char(line_text, deco.local_range.end.min(len)).max(start);
 
             // Skip decorations overlapping an already-consumed replacement range.
             if start < doc_cursor {
@@ -164,13 +164,27 @@ impl LineProjection {
         }
     }
 
-    /// Maps a local document byte offset (`0..=self.doc_len`) into `display_text` byte space.
+    /// Maps a local document byte offset (`0..=self.doc_len`) into `display_text` byte space
+    /// in `O(log P)` time.
     pub fn local_doc_to_display(&self, local_doc: usize, assoc: Assoc) -> usize {
         if self.is_identity {
             return local_doc.min(self.doc_len);
         }
         let pos = local_doc.min(self.doc_len);
-        for piece in &self.pieces {
+        // Pieces are ordered monotonically by `local_doc_range.end`; find the first piece
+        // whose `local_doc_range.end >= pos`.
+        let start_idx = self.pieces.partition_point(|p| match p {
+            LinePiece::Text {
+                local_doc_range, ..
+            }
+            | LinePiece::Hidden {
+                local_doc_range, ..
+            }
+            | LinePiece::Widget {
+                local_doc_range, ..
+            } => local_doc_range.end < pos,
+        });
+        for piece in &self.pieces[start_idx..] {
             match piece {
                 LinePiece::Text {
                     local_doc_range,
@@ -203,14 +217,19 @@ impl LineProjection {
         self.display_text.len()
     }
 
-    /// Maps a `display_text` byte offset back to its local document byte offset
-    /// (associating interior hidden boundaries with the visible character starting at `disp`).
+    /// Maps a `display_text` byte offset back to its local document byte offset in `O(log P)` time.
     pub fn display_to_local_doc(&self, disp: usize) -> usize {
         if self.is_identity {
             return disp.min(self.doc_len);
         }
         let target = disp.min(self.display_text.len());
-        for piece in &self.pieces {
+        let idx = self.pieces.partition_point(|p| match p {
+            LinePiece::Text { disp_range, .. } => disp_range.end <= target,
+            LinePiece::Hidden { disp_offset, .. } | LinePiece::Widget { disp_offset, .. } => {
+                *disp_offset <= target
+            }
+        });
+        for piece in &self.pieces[idx..] {
             if let LinePiece::Text {
                 local_doc_range,
                 disp_range,
@@ -296,6 +315,24 @@ pub struct BlockPlan {
 impl BlockPlan {
     /// Collects and normalizes all `block: true` `Replace` and `Widget` decorations.
     pub fn build(doc: &Text, decorations: &[RangeSet<Decoration>]) -> Self {
+        Self::build_opt_range(doc, decorations, None)
+    }
+
+    /// Collects and normalizes only `block: true` decorations overlapping `byte_range`,
+    /// keeping viewport rendering `O(log F + visible_blocks)` even with 50,000+ folds.
+    pub fn build_in_range(
+        doc: &Text,
+        decorations: &[RangeSet<Decoration>],
+        byte_range: Range<usize>,
+    ) -> Self {
+        Self::build_opt_range(doc, decorations, Some(byte_range))
+    }
+
+    fn build_opt_range(
+        doc: &Text,
+        decorations: &[RangeSet<Decoration>],
+        byte_range: Option<Range<usize>>,
+    ) -> Self {
         let mut raw_replacements: Vec<BlockReplacement> = Vec::new();
         let mut attached: Vec<AttachedBlockWidget> = Vec::new();
 
@@ -315,41 +352,50 @@ impl BlockPlan {
             if !has_blocks {
                 continue;
             }
-            for entry in set.iter() {
-                match &entry.value {
-                    Decoration::Replace {
-                        widget,
-                        block: true,
-                        ..
-                    } => {
-                        let start_line = doc.line_of_byte(entry.from);
-                        let end_byte = if entry.to > entry.from {
-                            entry.to.saturating_sub(1).max(entry.from)
-                        } else {
-                            entry.from
-                        };
-                        let end_line = doc.line_of_byte(end_byte);
-                        raw_replacements.push(BlockReplacement {
-                            doc_range: entry.from..entry.to,
-                            start_line,
-                            end_line,
-                            widget: widget.clone(),
-                        });
-                    }
-                    Decoration::Widget {
-                        widget,
-                        side,
-                        block: true,
-                    } => {
-                        let line_index = doc.line_of_byte(entry.from);
-                        attached.push(AttachedBlockWidget {
-                            doc_pos: entry.from,
-                            line_index,
-                            side: *side,
-                            widget: Arc::clone(widget),
-                        });
-                    }
-                    _ => {}
+            let mut push_entry = |entry: &damirror_state::RangeEntry<Decoration>| match &entry.value
+            {
+                Decoration::Replace {
+                    widget,
+                    block: true,
+                    ..
+                } => {
+                    let start_line = doc.line_of_byte(entry.from);
+                    let end_byte = if entry.to > entry.from {
+                        entry.to.saturating_sub(1).max(entry.from)
+                    } else {
+                        entry.from
+                    };
+                    let end_line = doc.line_of_byte(end_byte);
+                    raw_replacements.push(BlockReplacement {
+                        doc_range: entry.from..entry.to,
+                        start_line,
+                        end_line,
+                        widget: widget.clone(),
+                    });
+                }
+                Decoration::Widget {
+                    widget,
+                    side,
+                    block: true,
+                } => {
+                    let line_index = doc.line_of_byte(entry.from);
+                    attached.push(AttachedBlockWidget {
+                        doc_pos: entry.from,
+                        line_index,
+                        side: *side,
+                        widget: Arc::clone(widget),
+                    });
+                }
+                _ => {}
+            };
+
+            if let Some(ref r) = byte_range {
+                for entry in set.iter_between(r.start, r.end) {
+                    push_entry(entry);
+                }
+            } else {
+                for entry in set.iter() {
+                    push_entry(entry);
                 }
             }
         }
@@ -471,19 +517,45 @@ pub fn collect_inline_decorations(
 pub fn skip_atomic_ranges_with(
     state: &EditorState,
     extra_decorations: &[RangeSet<Decoration>],
-    prev_pos: usize,
+    _prev_pos: usize,
+    target_pos: usize,
+    moving_left: bool,
+) -> usize {
+    let deco_sets = state.facet::<crate::decoration::DecorationsFacet>();
+    skip_atomic_ranges_iter(
+        state,
+        deco_sets.iter().chain(extra_decorations.iter()),
+        target_pos,
+        moving_left,
+    )
+}
+
+/// Same as [`skip_atomic_ranges_with`], when `all_decorations` already includes `DecorationsFacet`.
+pub(crate) fn skip_atomic_ranges_in_sets(
+    state: &EditorState,
+    all_decorations: &[RangeSet<Decoration>],
+    target_pos: usize,
+    moving_left: bool,
+) -> usize {
+    skip_atomic_ranges_iter(state, all_decorations.iter(), target_pos, moving_left)
+}
+
+fn skip_atomic_ranges_iter<'a>(
+    state: &EditorState,
+    deco_sets: impl Iterator<Item = &'a RangeSet<Decoration>> + Clone,
     mut target_pos: usize,
     moving_left: bool,
 ) -> usize {
     let atomic_sets = state.facet::<AtomicRanges>();
-    let deco_sets = state.facet::<crate::decoration::DecorationsFacet>();
 
     // Iterate to handle adjacent or overlapping atomic ranges cleanly.
+    // Query strictly at `target_pos..=target_pos` (`O(log D)`) rather than `prev_pos..target_pos`
+    // so long jumps across large documents never scan intervening decorations.
     for _ in 0..16 {
         let mut jumped = false;
 
         for set in atomic_sets.iter() {
-            for entry in set.iter_between(target_pos.min(prev_pos), target_pos.max(prev_pos)) {
+            for entry in set.iter_between(target_pos, target_pos) {
                 if entry.from < entry.to && is_strictly_inside(target_pos, entry.from, entry.to) {
                     target_pos = if moving_left { entry.from } else { entry.to };
                     jumped = true;
@@ -491,8 +563,18 @@ pub fn skip_atomic_ranges_with(
             }
         }
 
-        for set in deco_sets.iter().chain(extra_decorations.iter()) {
-            for entry in set.iter_between(target_pos.min(prev_pos), target_pos.max(prev_pos)) {
+        for set in deco_sets.clone() {
+            if set.is_empty() {
+                continue;
+            }
+            let has_replace = set.cached_flag(1, || {
+                set.iter()
+                    .any(|e| matches!(e.value, Decoration::Replace { .. }))
+            });
+            if !has_replace {
+                continue;
+            }
+            for entry in set.iter_between(target_pos, target_pos) {
                 if matches!(entry.value, Decoration::Replace { .. })
                     && entry.from < entry.to
                     && is_strictly_inside(target_pos, entry.from, entry.to)

@@ -268,6 +268,7 @@ impl Configuration {
         let mut collector = Collector {
             overrides: &compartment_overrides,
             active_compartments: HashMap::new(),
+            visiting_compartments: Vec::new(),
             order: 0,
             fields_in_order: Vec::new(),
             seen_fields: HashSet::new(),
@@ -292,14 +293,14 @@ impl Configuration {
         let mut dynamic_provider_fields = HashSet::new();
         for plan in facets.values_mut() {
             plan.sources.sort_by_key(|s| (s.precedence, s.order));
-            plan.has_dynamic = plan.sources.iter().any(|s| {
+            let mut has_dynamic = false;
+            for s in &plan.sources {
                 if let FacetSourceKind::Dynamic(p) = &s.kind {
                     dynamic_provider_fields.insert(p.field_id);
-                    true
-                } else {
-                    false
+                    has_dynamic = true;
                 }
-            });
+            }
+            plan.has_dynamic = has_dynamic;
         }
 
         // Sort view_data stably by `(precedence, order)`.
@@ -356,11 +357,20 @@ impl Configuration {
         field_values: &HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
         static_only: bool,
     ) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
+        self.evaluate_facets_with_fallback(field_values, None, static_only)
+    }
+
+    pub fn evaluate_facets_with_fallback(
+        &self,
+        field_values: &HashMap<FieldId, Arc<dyn Any + Send + Sync>>,
+        fallback_fields: Option<&HashMap<FieldId, Arc<dyn Any + Send + Sync>>>,
+        static_only: bool,
+    ) -> HashMap<TypeId, Arc<dyn Any + Send + Sync>> {
         let mut outputs = HashMap::with_capacity(self.facets.len());
         for (&facet_id, plan) in &self.facets {
             outputs.insert(
                 facet_id,
-                Self::evaluate_plan(plan, field_values, None, static_only),
+                Self::evaluate_plan(plan, field_values, fallback_fields, static_only),
             );
         }
         outputs
@@ -406,6 +416,7 @@ impl Configuration {
 struct Collector<'a> {
     overrides: &'a HashMap<u64, Extension>,
     active_compartments: HashMap<u64, Extension>,
+    visiting_compartments: Vec<u64>,
     order: usize,
     fields_in_order: Vec<ErasedStateField>,
     seen_fields: HashSet<FieldId>,
@@ -477,13 +488,21 @@ impl<'a> Collector<'a> {
                 }
             }
             ExtensionInner::Compartment { id, inner } => {
+                // Guard against self-referential or mutually cyclic compartment overrides
+                // (e.g. `comp.reconfigure(comp.of(...))`) so reconfiguration never aborts
+                // with a stack overflow.
+                if self.visiting_compartments.contains(id) {
+                    return;
+                }
                 let effective = self
                     .overrides
                     .get(id)
                     .cloned()
                     .unwrap_or_else(|| (**inner).clone());
                 self.active_compartments.insert(*id, effective.clone());
+                self.visiting_compartments.push(*id);
                 self.visit(&effective, prec);
+                self.visiting_compartments.pop();
             }
             ExtensionInner::Precedence { precedence, inner } => {
                 self.visit(inner, *precedence);
@@ -502,7 +521,7 @@ impl<'a> Collector<'a> {
 }
 
 fn topo_sort_fields(fields: Vec<ErasedStateField>) -> Vec<ErasedStateField> {
-    if fields.len() <= 1 {
+    if fields.is_empty() {
         return fields;
     }
 

@@ -1,24 +1,30 @@
 //! View-layer diagnostic decorations (wavy squiggles), hover tooltips with quick-fix
 //! buttons, clickable severity gutter, docked diagnostics panel, keybindings, and [`lint`].
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use damirror_state::{
     EditorState, Extension, IntoExtension, LineInfo, RangeEntry, RangeSet, Text, TransactionSpec,
+    facet_of,
 };
 use damirror_view::{
     Decoration, EditorTheme, EditorView, Gutter, GutterMarker, KeyBinding, MarkStyle, Panel,
-    PanelPosition, ThemeFacet, TooltipSpec, ViewPlugin, Viewport, gutter, hover_tooltip, keymap,
-    view_plugin,
+    PanelPosition, ThemeFacet, TooltipSpec, ViewPlugin, ViewUpdate, Viewport, gutter,
+    hover_tooltip, keymap, view_plugin,
 };
 use gpui::{
     AnyElement, App, Context, CursorStyle, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Styled, UnderlineStyle, Window, div, px, rgb,
-    rgba,
+    IntoElement, MouseButton, ParentElement, Pixels, Styled, Task, UnderlineStyle, Window, div, px,
+    rgb, rgba,
 };
 
-use crate::diagnostic::{Diagnostic, Severity};
+use crate::diagnostic::{Diagnostic, FnLintSource, LintSource, Severity};
 use crate::state::{
-    CloseLintPanel, LintField, OpenLintPanel, ToggleLintPanel, jump_to_diagnostic_spec, lint_field,
-    next_diagnostic_spec, previous_diagnostic_spec,
+    AsyncLinterIdsFacet, CloseLintPanel, ForceLint, LintField, OpenLintPanel, SetAsyncDiagnostics,
+    ToggleLintPanel, jump_to_diagnostic_spec, lint_field, next_diagnostic_spec,
+    previous_diagnostic_spec,
 };
 
 // ---------------------------------------------------------------------------
@@ -68,6 +74,16 @@ fn underline_range(doc: &Text, diag: &Diagnostic) -> Option<std::ops::Range<usiz
 // Wavy Squiggle ViewPlugin (`lint_decorations()`)
 // ---------------------------------------------------------------------------
 
+const MAX_VISIBLE_SQUIGGLES: usize = 2_000;
+const MAX_HOVER_DIAGNOSTICS: usize = 16;
+
+fn clamp_range_to_doc(doc: &Text, range: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let len = doc.len_bytes();
+    let start = doc.floor_char_boundary(range.start.min(len));
+    let end = doc.floor_char_boundary(range.end.min(len)).max(start);
+    start..end
+}
+
 struct LintDecorationsPlugin;
 
 impl ViewPlugin for LintDecorationsPlugin {
@@ -84,19 +100,14 @@ impl ViewPlugin for LintDecorationsPlugin {
         let doc = state.doc();
         let is_dark = state.facet::<ThemeFacet>().background.l < 0.5;
         let has_viewport = viewport.to > viewport.from;
-        let diags = if has_viewport {
-            lint_state.candidates_in(viewport.from..viewport.to)
-        } else {
-            lint_state.diagnostics()
-        };
-
         let mut entries = Vec::new();
-        for diag in diags {
+
+        let mut push_diag = |diag: &Diagnostic| -> bool {
             let Some(range) = underline_range(doc, diag) else {
-                continue;
+                return true;
             };
             if has_viewport && (range.end < viewport.from || range.start > viewport.to) {
-                continue;
+                return true;
             }
             let (fg, bg) = severity_colors(diag.severity, is_dark);
             let style = MarkStyle::default()
@@ -111,6 +122,17 @@ impl ViewPlugin for LintDecorationsPlugin {
                 range.end,
                 Decoration::Mark(style),
             ));
+            entries.len() < MAX_VISIBLE_SQUIGGLES
+        };
+
+        if has_viewport {
+            lint_state.for_each_overlapping(viewport.from..viewport.to, push_diag);
+        } else {
+            for diag in lint_state.diagnostics().iter().take(MAX_VISIBLE_SQUIGGLES) {
+                if !push_diag(diag) {
+                    break;
+                }
+            }
         }
 
         if entries.is_empty() {
@@ -136,20 +158,26 @@ pub fn lint_decorations() -> Extension {
 pub fn lint_tooltip() -> Extension {
     hover_tooltip(|state, pos| {
         let lint_state = state.try_field::<LintField>()?;
-        let matching: Vec<Diagnostic> = lint_state.diagnostics_at(pos).cloned().collect();
+        let mut iter = lint_state.diagnostics_at(pos);
+        let matching: Vec<Diagnostic> =
+            iter.by_ref().take(MAX_HOVER_DIAGNOSTICS).cloned().collect();
         if matching.is_empty() {
             return None;
         }
+        let overflow = iter.take(1_000).count();
         let anchor_pos = matching[0].range.start;
         Some(TooltipSpec::below(
             anchor_pos,
-            move |state, view, _window, _cx| render_diagnostic_tooltip(&matching, state, view),
+            move |state, view, _window, _cx| {
+                render_diagnostic_tooltip(&matching, overflow, state, view)
+            },
         ))
     })
 }
 
 fn render_diagnostic_tooltip(
     diags: &[Diagnostic],
+    overflow: usize,
     state: &EditorState,
     view: &Entity<EditorView>,
 ) -> AnyElement {
@@ -243,7 +271,9 @@ fn render_diagnostic_tooltip(
                         .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
                             view_for_click.update(cx, |v, cx| {
                                 let cur_state = v.state().clone();
-                                if let Some(spec) = (apply_fn)(&cur_state, diag_range.clone()) {
+                                let safe_range =
+                                    clamp_range_to_doc(cur_state.doc(), diag_range.clone());
+                                if let Some(spec) = (apply_fn)(&cur_state, safe_range) {
                                     let _ = v.dispatch(spec, cx);
                                 }
                             });
@@ -255,6 +285,15 @@ fn render_diagnostic_tooltip(
         }
 
         container = container.child(entry);
+    }
+
+    if overflow > 0 {
+        container = container.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(muted)
+                .child(format!("+{overflow} more diagnostics at this position")),
+        );
     }
 
     container.into_any_element()
@@ -488,9 +527,9 @@ impl Panel for LintPanel {
                                 .on_mouse_down(MouseButton::Left, move |_ev, _window, cx| {
                                     view_fix.update(cx, |v, cx| {
                                         let cur_state = v.state().clone();
-                                        if let Some(spec) =
-                                            (apply_fn)(&cur_state, diag_range.clone())
-                                        {
+                                        let safe_range =
+                                            clamp_range_to_doc(cur_state.doc(), diag_range.clone());
+                                        if let Some(spec) = (apply_fn)(&cur_state, safe_range) {
                                             let _ = v.dispatch(spec, cx);
                                         }
                                     });
@@ -599,11 +638,123 @@ pub fn lint_keymap() -> Extension {
     ])
 }
 
+/// Default quiet period used by debounced background linters (`300ms`).
+pub const DEFAULT_ASYNC_LINT_DELAY: Duration = Duration::from_millis(300);
+
+static NEXT_ASYNC_LINTER_ID: AtomicU64 = AtomicU64::new(1);
+
+struct AsyncLinterPlugin {
+    plugin_id: u64,
+    source: Arc<dyn LintSource>,
+    delay: Duration,
+    pending_task: Option<Task<()>>,
+}
+
+impl AsyncLinterPlugin {
+    fn new(
+        plugin_id: u64,
+        source: Arc<dyn LintSource>,
+        delay: Duration,
+        state: &EditorState,
+        cx: &mut Context<EditorView>,
+    ) -> Self {
+        let mut plugin = Self {
+            plugin_id,
+            source,
+            delay,
+            pending_task: None,
+        };
+        plugin.schedule(state, Duration::ZERO, cx);
+        plugin
+    }
+
+    fn schedule(&mut self, state: &EditorState, delay: Duration, cx: &mut Context<EditorView>) {
+        let source = Arc::clone(&self.source);
+        let plugin_id = self.plugin_id;
+        let doc = state.doc().clone();
+        let target_vid = doc.version_id();
+
+        // Replacing `pending_task` immediately cancels any in-flight debounce timer from
+        // earlier keystrokes so rapid typing spawns zero background lint work.
+        self.pending_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let still_current = this
+                .read_with(cx, |view, _| view.state().doc().version_id() == target_vid)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+            let diagnostics = cx
+                .background_executor()
+                .spawn(async move { source.lint(&doc) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.state().doc().version_id() == target_vid {
+                    let _ = view.dispatch(
+                        TransactionSpec::new().effect(SetAsyncDiagnostics {
+                            plugin_id,
+                            diagnostics,
+                        }),
+                        cx,
+                    );
+                }
+            });
+        }));
+    }
+}
+
+impl ViewPlugin for AsyncLinterPlugin {
+    fn update(&mut self, update: &ViewUpdate, _viewport: Viewport, cx: &mut Context<EditorView>) {
+        let force = update
+            .transaction
+            .effects_of::<ForceLint>()
+            .next()
+            .is_some();
+        if force {
+            self.schedule(&update.state, Duration::ZERO, cx);
+        } else if update.transaction.doc_changed() {
+            self.schedule(&update.state, self.delay, cx);
+        }
+    }
+}
+
+/// Registers a debounced, background-thread [`LintSource`] powered by a [`ViewPlugin`].
+///
+/// Unlike synchronous [`linter`](crate::linter), edits never block the UI thread:
+/// - Runs immediately on mount and on [`ForceLint`].
+/// - On document edits, cancels any pending timer, waits `delay`, runs `source.lint(&doc)`
+///   on GPUI's background executor, and discards stale results if the document changed while
+///   linting was in flight.
+/// - Safe to combine with multiple `async_linter`s, synchronous `linter`s, external
+///   [`SetDiagnostics`](crate::SetDiagnostics), and `Compartment` swaps.
+pub fn async_linter(source: impl LintSource, delay: Duration) -> Extension {
+    let plugin_id = NEXT_ASYNC_LINTER_ID.fetch_add(1, Ordering::Relaxed);
+    let source: Arc<dyn LintSource> = Arc::new(source);
+    (
+        facet_of::<AsyncLinterIdsFacet>(plugin_id),
+        view_plugin(move |state, cx| {
+            AsyncLinterPlugin::new(plugin_id, Arc::clone(&source), delay, state, cx)
+        }),
+    )
+        .into_extension()
+}
+
+/// Convenience wrapper for closure-based debounced background [`LintSource`]s.
+pub fn async_linter_fn(
+    delay: Duration,
+    f: impl Fn(&Text) -> Vec<Diagnostic> + Send + Sync + 'static,
+) -> Extension {
+    async_linter(FnLintSource(f), delay)
+}
+
 /// Batteries-included linting bundle: [`lint_field`], [`lint_decorations`],
 /// [`lint_tooltip`], [`lint_gutter`], and [`lint_keymap`].
 ///
-/// Pair with one or more [`linter`](crate::linter) / [`linter_fn`](crate::linter_fn)
-/// providers or push external diagnostics with [`SetDiagnostics`](crate::SetDiagnostics).
+/// Pair with [`async_linter`] / [`async_linter_fn`] (recommended for interactive UIs),
+/// synchronous [`linter`](crate::linter) / [`linter_fn`](crate::linter_fn), or external
+/// diagnostics pushed via [`SetDiagnostics`](crate::SetDiagnostics).
 pub fn lint() -> Extension {
     (
         lint_field(),
