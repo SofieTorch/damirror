@@ -730,6 +730,72 @@ fn main() {
                 .unwrap();
             }
 
+            // =================================================================
+            // E2E-010: Mod-x cuts the whole line when nothing is selected, and
+            //          falls through to normal selection cut when text is selected.
+            // =================================================================
+            {
+                win.update(cx, |view, window, cx| {
+                    let st = EditorState::create_with_selection(
+                        "first\nsecond\nthird",
+                        EditorSelection::cursor(8), // inside "second"
+                        basic_setup(),
+                    );
+                    view.set_state(st, cx);
+                    view.focus(window, cx);
+                })
+                .unwrap();
+                draw_frame(win.into(), cx);
+
+                let mod_mods = Modifiers {
+                    platform: cfg!(target_os = "macos"),
+                    control: !cfg!(target_os = "macos"),
+                    ..Default::default()
+                };
+                send_key(win.into(), "x", None, mod_mods, cx);
+                draw_frame(win.into(), cx);
+                let after_empty_cut = win
+                    .update(cx, |view, _, _| view.state().doc().to_string())
+                    .unwrap();
+                check!(
+                    after_empty_cut == "first\nthird",
+                    "E2E-010: Mod-x with empty selection should cut whole line (got {after_empty_cut:?})"
+                );
+
+                // Paste at start of line 0 restores the cut line as a full line.
+                win.update(cx, |view, _, cx| {
+                    let _ = view.dispatch(TransactionSpec::new().cursor(0), cx);
+                })
+                .unwrap();
+                send_key(win.into(), "v", None, mod_mods, cx);
+                draw_frame(win.into(), cx);
+                let after_paste = win
+                    .update(cx, |view, _, _| view.state().doc().to_string())
+                    .unwrap();
+                check!(
+                    after_paste == "second\nfirst\nthird",
+                    "E2E-010: Mod-v after line cut should paste full line (got {after_paste:?})"
+                );
+
+                // With a non-empty selection, Mod-x cuts only the selected range.
+                win.update(cx, |view, _, cx| {
+                    let _ = view.dispatch(
+                        TransactionSpec::new().selection(EditorSelection::single(0, 3)),
+                        cx,
+                    );
+                })
+                .unwrap();
+                send_key(win.into(), "x", None, mod_mods, cx);
+                draw_frame(win.into(), cx);
+                let after_sel_cut = win
+                    .update(cx, |view, _, _| view.state().doc().to_string())
+                    .unwrap();
+                check!(
+                    after_sel_cut == "ond\nfirst\nthird",
+                    "E2E-010: Mod-x with selection should cut only selection (got {after_sel_cut:?})"
+                );
+            }
+
             if !failures.is_empty() {
                 for f in &failures {
                     eprintln!("{f}");
@@ -740,7 +806,7 @@ fn main() {
                 );
             }
 
-            println!("e2e_interactive: all 9 E2E checks passed!");
+            println!("e2e_interactive: all 10 E2E checks passed!");
             cx.update(|cx| cx.quit());
         })
         .detach();

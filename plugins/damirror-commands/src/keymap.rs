@@ -7,6 +7,27 @@ use gpui::ClipboardItem;
 
 use crate::editing;
 
+/// Keymap extension that lets `Mod-x` cut the entire current line(s) when nothing is selected.
+///
+/// When any selection is non-empty, the binding returns `false` so [`default_keymap`]'s
+/// standard selection cut runs instead. Registered at [`Precedence::Default`] (above
+/// `default_keymap`'s [`Precedence::Low`]).
+pub fn cut_line_on_empty_selection() -> Extension {
+    keymap([KeyBinding::new("Mod-x", |view, _, cx| {
+        let state = view.state();
+        if !state.selection().ranges().iter().all(|r| r.is_empty()) {
+            return false;
+        }
+        if let Some((text, spec)) = editing::cut_line_spec(state)
+            && let Ok(tr) = view.dispatch(spec, cx)
+            && tr.doc_changed()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        true
+    })])
+}
+
 /// Standard editing, cursor navigation, and clipboard keybindings—built strictly
 /// on public `damirror-view` & `damirror-state` APIs.
 pub fn default_keymap() -> Extension {

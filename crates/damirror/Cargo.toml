@@ -8,7 +8,7 @@ homepage.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Extensible, CodeMirror-inspired editor component for GPUI"
+description = "A modular text and rich-document editor component for GPUI"
 
 [features]
 default = ["commands", "autocomplete", "search", "language", "lint"]
@@ -35,7 +35,9 @@ damirror-tree-sitter = { workspace = true, optional = true }
 gpui.workspace = true
 
 [dev-dependencies]
-criterion = { version = "0.8", default-features = false, features = ["html_reports"] }
+criterion = { version = "0.8", default-features = false, features = [
+    "html_reports",
+] }
 gpui_platform.workspace = true
 
 [[test]]

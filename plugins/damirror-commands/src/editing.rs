@@ -438,6 +438,75 @@ pub fn selected_text(state: &EditorState) -> String {
     out
 }
 
+/// Cuts the entire logical line(s) containing each cursor, returning `(clipboard_text, spec)`.
+///
+/// Mirrors CodeMirror 6 / VS Code's `Mod-x` behavior when nothing is selected:
+/// - Each cut line (or contiguous block of cursors on adjacent lines) includes its trailing
+///   line break in `clipboard_text` so pasting inserts whole line(s).
+/// - Cutting the last line when it has no trailing newline also removes the preceding line break
+///   so no stray blank line is left behind.
+/// - Adjacent or same-line cursors are merged into non-overlapping deletions.
+/// - Returns `None` if the document is empty.
+pub fn cut_line_spec(state: &EditorState) -> Option<(String, TransactionSpec)> {
+    let doc = state.doc();
+    if doc.is_empty() {
+        return None;
+    }
+    let (ranges, total_lines) = selected_line_ranges(doc, state.selection());
+    if total_lines == 0 {
+        return None;
+    }
+
+    let mut changes = Vec::with_capacity(ranges.len());
+    let mut clipboard = String::new();
+
+    for (first, last) in ranges {
+        let first_info = doc.line_info(first);
+        let last_info = doc.line_info(last);
+        let has_trailing_nl = last_info.to_with_newline > last_info.to;
+
+        if has_trailing_nl {
+            for chunk in doc
+                .rope()
+                .byte_slice(first_info.from..last_info.to_with_newline)
+                .chunks()
+            {
+                clipboard.push_str(chunk);
+            }
+            changes.push(ChangeSpec::delete(
+                first_info.from..last_info.to_with_newline,
+            ));
+        } else {
+            let sep = line_break_str(doc, last);
+            for chunk in doc
+                .rope()
+                .byte_slice(first_info.from..last_info.to)
+                .chunks()
+            {
+                clipboard.push_str(chunk);
+            }
+            clipboard.push_str(&sep);
+            let del_from = if first > 0 {
+                doc.line_info(first - 1).to
+            } else {
+                0
+            };
+            changes.push(ChangeSpec::delete(del_from..last_info.to));
+        }
+    }
+
+    if changes.is_empty() {
+        return None;
+    }
+
+    let spec = TransactionSpec::new()
+        .changes(changes)
+        .user_event(UserEvent::new_static("delete.cut"))
+        .scroll_into_view(true);
+
+    Some((clipboard, spec))
+}
+
 // ---------------------------------------------------------------------------
 // Line Manipulation, Block Indentation & Line Comment Toggling
 // ---------------------------------------------------------------------------
@@ -1729,5 +1798,71 @@ mod tests {
             .unwrap()
             .into_state();
         assert_eq!(blank_restored.doc().to_string(), all_blank);
+    }
+
+    #[test]
+    fn cut_line_handles_middle_last_crlf_empty_and_multicursor() {
+        // Empty document returns None (does not overwrite clipboard).
+        let empty = EditorState::create("", ());
+        assert!(cut_line_spec(&empty).is_none());
+
+        // Middle line in LF document.
+        let state = EditorState::create_with_selection(
+            "alpha\nbeta\ngamma",
+            EditorSelection::cursor(7), // inside "beta"
+            (),
+        );
+        let (clip, spec) = cut_line_spec(&state).unwrap();
+        assert_eq!(clip, "beta\n");
+        let next = state.update(spec).unwrap().into_state();
+        assert_eq!(next.doc().to_string(), "alpha\ngamma");
+        assert_eq!(next.selection().main(), SelectionRange::cursor(6));
+
+        // Last line without trailing newline removes preceding newline too.
+        let last =
+            EditorState::create_with_selection("alpha\nbeta", EditorSelection::cursor(8), ());
+        let (clip, spec) = cut_line_spec(&last).unwrap();
+        assert_eq!(clip, "beta\n");
+        let next = last.update(spec).unwrap().into_state();
+        assert_eq!(next.doc().to_string(), "alpha");
+        assert_eq!(next.selection().main(), SelectionRange::cursor(5));
+
+        // Single-line document.
+        let single = EditorState::create_with_selection("solo", EditorSelection::cursor(2), ());
+        let (clip, spec) = cut_line_spec(&single).unwrap();
+        assert_eq!(clip, "solo\n");
+        let next = single.update(spec).unwrap().into_state();
+        assert_eq!(next.doc().to_string(), "");
+        assert_eq!(next.selection().main(), SelectionRange::cursor(0));
+
+        // CRLF last line preserves `\r\n` on clipboard and deletes `\r\n` cleanly.
+        let crlf = EditorState::create_with_selection(
+            "one\r\ntwo\r\nthree",
+            EditorSelection::cursor(12), // inside "three"
+            (),
+        );
+        let (clip, spec) = cut_line_spec(&crlf).unwrap();
+        assert_eq!(clip, "three\r\n");
+        let next = crlf.update(spec).unwrap().into_state();
+        assert_eq!(next.doc().to_string(), "one\r\ntwo");
+
+        // Multi-cursor: two carets on same line + adjacent last line without newline.
+        let multi = EditorState::create_with_selection(
+            "a\nb\nc\nd",
+            EditorSelection::create(
+                [
+                    SelectionRange::cursor(0), // line 0 ("a")
+                    SelectionRange::cursor(1), // also line 0 ("a")
+                    SelectionRange::cursor(4), // line 2 ("c")
+                    SelectionRange::cursor(6), // line 3 ("d", no trailing newline)
+                ],
+                0,
+            ),
+            (),
+        );
+        let (clip, spec) = cut_line_spec(&multi).unwrap();
+        assert_eq!(clip, "a\nc\nd\n");
+        let next = multi.update(spec).unwrap().into_state();
+        assert_eq!(next.doc().to_string(), "b");
     }
 }

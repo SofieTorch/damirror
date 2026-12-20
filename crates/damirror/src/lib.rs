@@ -51,14 +51,14 @@ pub use damirror_view::{
 #[cfg(feature = "commands")]
 pub use damirror_commands::{
     CommentTokensFacet, HistoryConfig, HistoryField, HistoryState, comment_tokens,
-    copy_line_down_spec, copy_line_up_spec, default_keymap, delete_backward_spec,
-    delete_backward_with_decorations_spec, delete_forward_spec,
-    delete_forward_with_decorations_spec, delete_line_backward_spec, delete_selections_spec,
-    delete_word_backward_spec, history, history_keymap, history_with_config, indent_less_spec,
-    indent_more_spec, insert_tab_spec, insert_text_spec, move_doc_boundary_spec,
-    move_horizontal_spec, move_horizontal_with_decorations_spec, move_line_boundary_spec,
-    move_line_down_spec, move_line_up_spec, redo, redo_spec, select_all_spec, selected_text,
-    toggle_line_comment_spec, undo, undo_spec,
+    copy_line_down_spec, copy_line_up_spec, cut_line_on_empty_selection, cut_line_spec,
+    default_keymap, delete_backward_spec, delete_backward_with_decorations_spec,
+    delete_forward_spec, delete_forward_with_decorations_spec, delete_line_backward_spec,
+    delete_selections_spec, delete_word_backward_spec, history, history_keymap,
+    history_with_config, indent_less_spec, indent_more_spec, insert_tab_spec, insert_text_spec,
+    move_doc_boundary_spec, move_horizontal_spec, move_horizontal_with_decorations_spec,
+    move_line_boundary_spec, move_line_down_spec, move_line_up_spec, redo, redo_spec,
+    select_all_spec, selected_text, toggle_line_comment_spec, undo, undo_spec,
 };
 
 #[cfg(feature = "autocomplete")]
@@ -112,6 +112,7 @@ pub use damirror_tree_sitter::{
 
 /// Batteries-included starter preset mirroring CodeMirror 6's `basicSetup`:
 /// - [`default_keymap`] (`damirror-commands`: standard navigation, editing, clipboard)
+/// - [`cut_line_on_empty_selection`] (`damirror-commands`: `Mod-x` cuts the current line when nothing is selected)
 /// - [`history()`] (`damirror-commands`: coalescing Undo/Redo + `Mod-z` / `Mod-Shift-z`)
 /// - [`click_adds_selection()`] (`damirror-view`: `Alt+Click` multi-cursor)
 /// - [`rectangular_selection()`] (`damirror-view`: `Alt+Drag` column box selection)
@@ -122,6 +123,7 @@ pub use damirror_tree_sitter::{
 pub fn basic_setup() -> Extension {
     (
         default_keymap(),
+        cut_line_on_empty_selection(),
         history(),
         line_numbers(),
         highlight_active_line(),
