@@ -168,44 +168,47 @@
 <a href=#168 id=168 data-nosnippet>168</a>    }
 <a href=#169 id=169 data-nosnippet>169</a>}
 <a href=#170 id=170 data-nosnippet>170</a>
-<a href=#171 id=171 data-nosnippet>171</a><span class="doccomment">/// Synchronous, document-driven diagnostic producer (e.g., local syntax/style checker).
+<a href=#171 id=171 data-nosnippet>171</a><span class="doccomment">/// Document-driven diagnostic producer (e.g., local syntax/style checker).
 <a href=#172 id=172 data-nosnippet>172</a>///
-<a href=#173 id=173 data-nosnippet>173</a>/// For external or asynchronous linters (such as LSP / `rust-analyzer` / background threads),
-<a href=#174 id=174 data-nosnippet>174</a>/// dispatch [`SetDiagnostics`](crate::state::SetDiagnostics) effects instead.
-<a href=#175 id=175 data-nosnippet>175</a></span><span class="kw">pub trait </span>LintSource: Send + Sync + <span class="lifetime">'static </span>{
-<a href=#176 id=176 data-nosnippet>176</a>    <span class="kw">fn </span>lint(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt;;
-<a href=#177 id=177 data-nosnippet>177</a>}
-<a href=#178 id=178 data-nosnippet>178</a>
-<a href=#179 id=179 data-nosnippet>179</a><span class="kw">struct </span>FnLintSource&lt;F&gt;(F);
-<a href=#180 id=180 data-nosnippet>180</a>
-<a href=#181 id=181 data-nosnippet>181</a><span class="kw">impl</span>&lt;F&gt; LintSource <span class="kw">for </span>FnLintSource&lt;F&gt;
-<a href=#182 id=182 data-nosnippet>182</a><span class="kw">where
-<a href=#183 id=183 data-nosnippet>183</a>    </span>F: Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt; + Send + Sync + <span class="lifetime">'static</span>,
-<a href=#184 id=184 data-nosnippet>184</a>{
-<a href=#185 id=185 data-nosnippet>185</a>    <span class="kw">fn </span>lint(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt; {
-<a href=#186 id=186 data-nosnippet>186</a>        (<span class="self">self</span>.<span class="number">0</span>)(doc)
-<a href=#187 id=187 data-nosnippet>187</a>    }
-<a href=#188 id=188 data-nosnippet>188</a>}
-<a href=#189 id=189 data-nosnippet>189</a>
-<a href=#190 id=190 data-nosnippet>190</a><span class="doccomment">/// Facet collecting active [`LintSource`] providers in precedence order.
-<a href=#191 id=191 data-nosnippet>191</a></span><span class="kw">pub struct </span>LintSourceFacet;
+<a href=#173 id=173 data-nosnippet>173</a>/// Pass a [`LintSource`] to [`async_linter`](crate::async_linter) /
+<a href=#174 id=174 data-nosnippet>174</a>/// [`async_linter_fn`](crate::async_linter_fn) for interactive editors (debounced and executed
+<a href=#175 id=175 data-nosnippet>175</a>/// off the UI thread so large files never stall typing), or to [`linter`] / [`linter_fn`] for
+<a href=#176 id=176 data-nosnippet>176</a>/// synchronous headless checks. For external servers (such as LSP / `rust-analyzer`), dispatch
+<a href=#177 id=177 data-nosnippet>177</a>/// [`SetDiagnostics`](crate::state::SetDiagnostics) effects directly.
+<a href=#178 id=178 data-nosnippet>178</a></span><span class="kw">pub trait </span>LintSource: Send + Sync + <span class="lifetime">'static </span>{
+<a href=#179 id=179 data-nosnippet>179</a>    <span class="kw">fn </span>lint(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt;;
+<a href=#180 id=180 data-nosnippet>180</a>}
+<a href=#181 id=181 data-nosnippet>181</a>
+<a href=#182 id=182 data-nosnippet>182</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>FnLintSource&lt;F&gt;(<span class="kw">pub</span>(<span class="kw">crate</span>) F);
+<a href=#183 id=183 data-nosnippet>183</a>
+<a href=#184 id=184 data-nosnippet>184</a><span class="kw">impl</span>&lt;F&gt; LintSource <span class="kw">for </span>FnLintSource&lt;F&gt;
+<a href=#185 id=185 data-nosnippet>185</a><span class="kw">where
+<a href=#186 id=186 data-nosnippet>186</a>    </span>F: Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt; + Send + Sync + <span class="lifetime">'static</span>,
+<a href=#187 id=187 data-nosnippet>187</a>{
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">fn </span>lint(<span class="kw-2">&amp;</span><span class="self">self</span>, doc: <span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt; {
+<a href=#189 id=189 data-nosnippet>189</a>        (<span class="self">self</span>.<span class="number">0</span>)(doc)
+<a href=#190 id=190 data-nosnippet>190</a>    }
+<a href=#191 id=191 data-nosnippet>191</a>}
 <a href=#192 id=192 data-nosnippet>192</a>
-<a href=#193 id=193 data-nosnippet>193</a><span class="kw">impl </span>Facet <span class="kw">for </span>LintSourceFacet {
-<a href=#194 id=194 data-nosnippet>194</a>    <span class="kw">type </span>Input = Arc&lt;<span class="kw">dyn </span>LintSource&gt;;
-<a href=#195 id=195 data-nosnippet>195</a>    <span class="kw">type </span>Output = Vec&lt;Arc&lt;<span class="kw">dyn </span>LintSource&gt;&gt;;
-<a href=#196 id=196 data-nosnippet>196</a>
-<a href=#197 id=197 data-nosnippet>197</a>    <span class="kw">fn </span>combine(inputs: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>LintSource&gt;]) -&gt; Vec&lt;Arc&lt;<span class="kw">dyn </span>LintSource&gt;&gt; {
-<a href=#198 id=198 data-nosnippet>198</a>        inputs.iter().map(|s| Arc::clone(s)).collect()
-<a href=#199 id=199 data-nosnippet>199</a>    }
-<a href=#200 id=200 data-nosnippet>200</a>}
-<a href=#201 id=201 data-nosnippet>201</a>
-<a href=#202 id=202 data-nosnippet>202</a><span class="doccomment">/// Registers a [`LintSource`] provider into [`LintSourceFacet`].
-<a href=#203 id=203 data-nosnippet>203</a></span><span class="kw">pub fn </span>linter(source: <span class="kw">impl </span>LintSource) -&gt; Extension {
-<a href=#204 id=204 data-nosnippet>204</a>    facet_of::&lt;LintSourceFacet&gt;(Arc::new(source))
-<a href=#205 id=205 data-nosnippet>205</a>}
-<a href=#206 id=206 data-nosnippet>206</a>
-<a href=#207 id=207 data-nosnippet>207</a><span class="doccomment">/// Convenience wrapper for closure-based [`LintSource`]s.
-<a href=#208 id=208 data-nosnippet>208</a></span><span class="kw">pub fn </span>linter_fn(f: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt; + Send + Sync + <span class="lifetime">'static</span>) -&gt; Extension {
-<a href=#209 id=209 data-nosnippet>209</a>    linter(FnLintSource(f))
-<a href=#210 id=210 data-nosnippet>210</a>}
+<a href=#193 id=193 data-nosnippet>193</a><span class="doccomment">/// Facet collecting active [`LintSource`] providers in precedence order.
+<a href=#194 id=194 data-nosnippet>194</a></span><span class="kw">pub struct </span>LintSourceFacet;
+<a href=#195 id=195 data-nosnippet>195</a>
+<a href=#196 id=196 data-nosnippet>196</a><span class="kw">impl </span>Facet <span class="kw">for </span>LintSourceFacet {
+<a href=#197 id=197 data-nosnippet>197</a>    <span class="kw">type </span>Input = Arc&lt;<span class="kw">dyn </span>LintSource&gt;;
+<a href=#198 id=198 data-nosnippet>198</a>    <span class="kw">type </span>Output = Vec&lt;Arc&lt;<span class="kw">dyn </span>LintSource&gt;&gt;;
+<a href=#199 id=199 data-nosnippet>199</a>
+<a href=#200 id=200 data-nosnippet>200</a>    <span class="kw">fn </span>combine(inputs: <span class="kw-2">&amp;</span>[<span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>LintSource&gt;]) -&gt; Vec&lt;Arc&lt;<span class="kw">dyn </span>LintSource&gt;&gt; {
+<a href=#201 id=201 data-nosnippet>201</a>        inputs.iter().map(|s| Arc::clone(s)).collect()
+<a href=#202 id=202 data-nosnippet>202</a>    }
+<a href=#203 id=203 data-nosnippet>203</a>}
+<a href=#204 id=204 data-nosnippet>204</a>
+<a href=#205 id=205 data-nosnippet>205</a><span class="doccomment">/// Registers a [`LintSource`] provider into [`LintSourceFacet`].
+<a href=#206 id=206 data-nosnippet>206</a></span><span class="kw">pub fn </span>linter(source: <span class="kw">impl </span>LintSource) -&gt; Extension {
+<a href=#207 id=207 data-nosnippet>207</a>    facet_of::&lt;LintSourceFacet&gt;(Arc::new(source))
+<a href=#208 id=208 data-nosnippet>208</a>}
+<a href=#209 id=209 data-nosnippet>209</a>
+<a href=#210 id=210 data-nosnippet>210</a><span class="doccomment">/// Convenience wrapper for closure-based [`LintSource`]s.
+<a href=#211 id=211 data-nosnippet>211</a></span><span class="kw">pub fn </span>linter_fn(f: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>Text) -&gt; Vec&lt;Diagnostic&gt; + Send + Sync + <span class="lifetime">'static</span>) -&gt; Extension {
+<a href=#212 id=212 data-nosnippet>212</a>    linter(FnLintSource(f))
+<a href=#213 id=213 data-nosnippet>213</a>}
 </code></pre></div></section></main></body></html>

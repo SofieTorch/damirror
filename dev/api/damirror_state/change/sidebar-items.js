@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["Assoc","ChangeError","ChangeOp","MapMode"],"struct":["ChangeDesc","ChangeSet","ChangeSpec"]};
+window.SIDEBAR_ITEMS = {"enum":["Assoc","ChangeError","ChangeOp","MapMode"],"struct":["ChangeDesc","ChangeDescTable","ChangeSet","ChangeSpec"]};

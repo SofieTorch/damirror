@@ -3,11 +3,11 @@
     + <a class="trait" href="https://doc.rust-lang.org/1.100.1/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a>
     + 'static {
     // Required methods
-    fn <a href="#tymethod.width" class="fn">width</a>(&amp;self, state: &amp;EditorState, theme: &amp;<a class="struct" href="../theme/struct.EditorTheme.html" title="struct damirror_view::theme::EditorTheme">EditorTheme</a>) -&gt; Pixels;
+    fn <a href="#tymethod.width" class="fn">width</a>(&amp;self, state: &amp;<a class="struct" href="../../damirror_state/state/struct.EditorState.html" title="struct damirror_state::state::EditorState">EditorState</a>, theme: &amp;<a class="struct" href="../theme/struct.EditorTheme.html" title="struct damirror_view::theme::EditorTheme">EditorTheme</a>) -&gt; Pixels;
 <span class="item-spacer"></span>    fn <a href="#tymethod.marker" class="fn">marker</a>(
         &amp;self,
-        state: &amp;EditorState,
-        line_info: LineInfo,
+        state: &amp;<a class="struct" href="../../damirror_state/state/struct.EditorState.html" title="struct damirror_state::state::EditorState">EditorState</a>,
+        line_info: <a class="struct" href="../../damirror_state/text/struct.LineInfo.html" title="struct damirror_state::text::LineInfo">LineInfo</a>,
         is_active_line: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
         theme: &amp;<a class="struct" href="../theme/struct.EditorTheme.html" title="struct damirror_view::theme::EditorTheme">EditorTheme</a>,
     ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="struct.GutterMarker.html" title="struct damirror_view::gutter::GutterMarker">GutterMarker</a>&gt;;
@@ -16,25 +16,25 @@
     fn <a href="#method.align_right" class="fn">align_right</a>(&amp;self) -&gt; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a> { ... }
 <span class="item-spacer"></span>    fn <a href="#method.on_click" class="fn">on_click</a>(
         &amp;self,
-        _line_info: LineInfo,
+        _line_info: <a class="struct" href="../../damirror_state/text/struct.LineInfo.html" title="struct damirror_state::text::LineInfo">LineInfo</a>,
         _view: &amp;mut <a class="struct" href="../view/struct.EditorView.html" title="struct damirror_view::view::EditorView">EditorView</a>,
         _window: &amp;mut Window,
         _cx: &amp;mut Context&lt;'_, <a class="struct" href="../view/struct.EditorView.html" title="struct damirror_view::view::EditorView">EditorView</a>&gt;,
     ) -&gt; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a> { ... }
 }</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>A pluggable gutter column rendered to the left of text content (line numbers,
 fold indicators, git diff markers, breakpoints).</p>
-</div></details><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="tymethod.width" class="method"><a class="src rightside" href="../../src/damirror_view/gutter.rs.html#80">Source</a><h4 class="code-header">fn <a href="#tymethod.width" class="fn">width</a>(&amp;self, state: &amp;EditorState, theme: &amp;<a class="struct" href="../theme/struct.EditorTheme.html" title="struct damirror_view::theme::EditorTheme">EditorTheme</a>) -&gt; Pixels</h4></section></summary><div class="docblock"><p>Pixel width reserved for this gutter column.</p>
+</div></details><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="tymethod.width" class="method"><a class="src rightside" href="../../src/damirror_view/gutter.rs.html#80">Source</a><h4 class="code-header">fn <a href="#tymethod.width" class="fn">width</a>(&amp;self, state: &amp;<a class="struct" href="../../damirror_state/state/struct.EditorState.html" title="struct damirror_state::state::EditorState">EditorState</a>, theme: &amp;<a class="struct" href="../theme/struct.EditorTheme.html" title="struct damirror_view::theme::EditorTheme">EditorTheme</a>) -&gt; Pixels</h4></section></summary><div class="docblock"><p>Pixel width reserved for this gutter column.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="tymethod.marker" class="method"><a class="src rightside" href="../../src/damirror_view/gutter.rs.html#83-89">Source</a><h4 class="code-header">fn <a href="#tymethod.marker" class="fn">marker</a>(
     &amp;self,
-    state: &amp;EditorState,
-    line_info: LineInfo,
+    state: &amp;<a class="struct" href="../../damirror_state/state/struct.EditorState.html" title="struct damirror_state::state::EditorState">EditorState</a>,
+    line_info: <a class="struct" href="../../damirror_state/text/struct.LineInfo.html" title="struct damirror_state::text::LineInfo">LineInfo</a>,
     is_active_line: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a>,
     theme: &amp;<a class="struct" href="../theme/struct.EditorTheme.html" title="struct damirror_view::theme::EditorTheme">EditorTheme</a>,
 ) -&gt; <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;<a class="struct" href="struct.GutterMarker.html" title="struct damirror_view::gutter::GutterMarker">GutterMarker</a>&gt;</h4></section></summary><div class="docblock"><p>Returns the marker to render aligned with the first visual row of <code>line_info</code>.</p>
 </div></details></div><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.align_right" class="method"><a class="src rightside" href="../../src/damirror_view/gutter.rs.html#92-94">Source</a><h4 class="code-header">fn <a href="#method.align_right" class="fn">align_right</a>(&amp;self) -&gt; <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.bool.html">bool</a></h4></section></summary><div class="docblock"><p>Right-aligns marker text within the column (<code>true</code> for line numbers).</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.on_click" class="method"><a class="src rightside" href="../../src/damirror_view/gutter.rs.html#99-107">Source</a><h4 class="code-header">fn <a href="#method.on_click" class="fn">on_click</a>(
     &amp;self,
-    _line_info: LineInfo,
+    _line_info: <a class="struct" href="../../damirror_state/text/struct.LineInfo.html" title="struct damirror_state::text::LineInfo">LineInfo</a>,
     _view: &amp;mut <a class="struct" href="../view/struct.EditorView.html" title="struct damirror_view::view::EditorView">EditorView</a>,
     _window: &amp;mut Window,
     _cx: &amp;mut Context&lt;'_, <a class="struct" href="../view/struct.EditorView.html" title="struct damirror_view::view::EditorView">EditorView</a>&gt;,
