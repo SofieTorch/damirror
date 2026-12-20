@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "damirror"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "criterion",
  "damirror-autocomplete",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-autocomplete"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "damirror-state",
  "damirror-view",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-commands"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "damirror-state",
  "damirror-view",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-language"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "damirror-state",
  "damirror-view",
@@ -1153,7 +1153,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-lint"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "damirror-state",
  "damirror-view",
@@ -1162,7 +1162,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-search"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "damirror-commands",
  "damirror-state",
@@ -1172,7 +1172,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-state"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "ropey",
  "smallvec",
@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-tree-sitter"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "damirror-language",
  "damirror-state",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "damirror-view"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "damirror-state",
  "gpui",

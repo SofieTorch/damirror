@@ -18,7 +18,7 @@ For most apps, add the main `damirror` crate alongside `gpui`:
 
 ```toml
 [dependencies]
-damirror = "0.1.0-alpha.3"
+damirror = "0.1.0-alpha.4"
 gpui = "0.3.0"
 ```
 
@@ -40,7 +40,7 @@ If you want to start from a completely blank slate — no default keybindings, n
 
 ```toml
 [dependencies]
-damirror = { version = "0.1.0-alpha.3", default-features = false }
+damirror = { version = "0.1.0-alpha.4", default-features = false }
 ```
 
 ## Using the Core Crates Directly
